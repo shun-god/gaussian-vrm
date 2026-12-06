@@ -10,13 +10,14 @@ const AXIS_SIZE = 0.02;
 
 
 export class PoseDetector {
-  constructor(scene, camera, renderer, imgId='capturedImage', canvasId='poseCanvas', canvasId2='poseCanvas2') {
+  constructor(scene, camera, renderer, imgId='capturedImage', canvasId='poseCanvas', canvasId2='poseCanvas2', onDiagnostic) {
     this.scene = scene;
     this.camera = camera;
     this.renderer = renderer;
     this.img = document.getElementById(imgId);
     this.canvas = document.getElementById(canvasId);
     this.canvas2 = document.getElementById(canvasId2);
+    this.onDiagnostic = onDiagnostic;
     this.flagReady = false;
     this.keypointAxes = new Map();
 
@@ -192,8 +193,14 @@ export class PoseDetector {
     const boneCanvas = document.createElement('canvas');
     const boneCtx = boneCanvas.getContext('2d');
 
-    tempImg.src = dataURL;
-    await new Promise(resolve => tempImg.onload = resolve);
+    await new Promise((resolve, reject) => {
+      tempImg.onload = resolve;
+      tempImg.onerror = () => reject(new Error('Captured image could not be decoded [ErrorID 1]'));
+      tempImg.src = dataURL;
+    }).catch((error) => {
+      this.onDiagnostic?.(`捕捉画像 ${tempImg.naturalWidth}×${tempImg.naturalHeight} · estimatePoses 未実行 · ${error.message}`);
+      throw error;
+    });
 
     tempCanvas.height = 720;
     tempCanvas.width = (720 * tempImg.width) / tempImg.height;
@@ -206,8 +213,12 @@ export class PoseDetector {
     this.canvas.width = (100 * tempImg.width) / tempImg.height;
     this.canvas.height = 100;
 
+    const capture = `捕捉画像 ${tempImg.naturalWidth}×${tempImg.naturalHeight} · 推定入力 ${tempCanvas.width}×${tempCanvas.height}`;
+    let poseCount;
     try {
       const poses = await this.detector.estimatePoses(tempCanvas);
+      poseCount = poses.length;
+      this.onDiagnostic?.(`${capture} · estimatePoses ${poseCount} 件`);
 
       if (!poses[0]) {
         return null;
@@ -230,6 +241,7 @@ export class PoseDetector {
       return poses[0].keypoints;
 
     } catch (error) {
+      this.onDiagnostic?.(`${capture} · estimatePoses ${poseCount ?? '件数取得不可'} · ${error}`);
       console.error('Pose estimation failed:', error);
       return null;
     }

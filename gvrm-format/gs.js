@@ -18,7 +18,7 @@ export class GaussianSplatting extends THREE.Group {
       urls = [urls];
     }
 
-    this.loadingPromise = new Promise(async (resolve, reject) => {
+    this.loadingPromise = (async () => {
       let viewer = new GS3D.DropInViewer({
         // 'gpuAcceleratedSort': true,  // ?
         'sharedMemoryForWorkers': false,  // ?
@@ -37,7 +37,12 @@ export class GaussianSplatting extends THREE.Group {
         'splatAlphaRemovalThreshold': 0
       }));
 
-      await viewer.addSplatScenes(sceneOptions, false);
+      try {
+        await viewer.addSplatScenes(sceneOptions, false);
+      } catch (error) {
+        await viewer.dispose();
+        throw error;
+      }
 
       this.add(viewer);  // THREE.Group
       this.viewer = viewer;
@@ -47,9 +52,7 @@ export class GaussianSplatting extends THREE.Group {
       this.rotation0 = new THREE.Euler().setFromQuaternion(this.quaternion0);
       this.matrix0 = new THREE.Matrix4().compose(this.position0, this.quaternion0, new THREE.Vector3(1, 1, 1));
 
-      resolve(this);
-    }, undefined, function (error) {
-      console.error(error);
-    });
+      return this;
+    })();
   }
 }

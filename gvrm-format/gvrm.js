@@ -10,6 +10,17 @@ import { PLYParser } from './ply.js';
 import JSZip from 'jszip'
 
 
+// Shared by the loader and the mobile export quality check.
+export function isSplatHiddenOnLoad(relativePoses, boneIndex, index) {
+  const offset = index * 3;
+  const distance = Math.sqrt(
+    relativePoses[offset] ** 2 + relativePoses[offset + 1] ** 2 + relativePoses[offset + 2] ** 2
+  );
+  if (boneIndex === 57) return distance > 0.3;  // head
+  if (boneIndex == 21 || boneIndex == 19) return distance > 0.1;  // feet
+  return distance > 0.2;
+}
+
 export class GVRM extends THREE.Group {
   constructor(character, gs) {
     super();
@@ -151,18 +162,7 @@ export class GVRM extends THREE.Group {
 
     // cleanup splats that are too far from the associated bone
     for (let i = 0; i < gvrm.gs.splatCount; i++) {
-      let distance = Math.sqrt(
-        gvrm.gs.splatRelativePoses[i * 3 + 0] ** 2 +
-        gvrm.gs.splatRelativePoses[i * 3 + 1] ** 2 +
-        gvrm.gs.splatRelativePoses[i * 3 + 2] ** 2
-      );
-      if (gvrm.gs.splatBoneIndices[i] !== 57 && distance > 0.2) {  // exclude head
-        gvrm.gs.colors[i * 4 + 3] = 0;
-      } else if (gvrm.gs.splatBoneIndices[i] == 21 && distance > 0.1) {  // left foot
-        gvrm.gs.colors[i * 4 + 3] = 0;
-      } else if (gvrm.gs.splatBoneIndices[i] == 19 && distance > 0.1) {  // right foot
-        gvrm.gs.colors[i * 4 + 3] = 0;
-      } else if (gvrm.gs.splatBoneIndices[i] === 57 && distance > 0.3) {  // head
+      if (isSplatHiddenOnLoad(gvrm.gs.splatRelativePoses, gvrm.gs.splatBoneIndices[i], i)) {
         gvrm.gs.colors[i * 4 + 3] = 0;
       }
     }
@@ -202,7 +202,7 @@ export class GVRM extends THREE.Group {
     return gvrm;
   }
 
-  static async save(gvrm, vrmPath, gsPath, boneOperations, modelScale, fileName, savePly=false) {
+  static async save(gvrm, vrmPath, gsPath, boneOperations, modelScale, fileName, savePly=false, download=true) {
     const vrmBuffer = await fetch(vrmPath).then(response => response.arrayBuffer());
     const plyBuffer = await fetch(gsPath).then(response => response.arrayBuffer());
 
@@ -230,30 +230,24 @@ export class GVRM extends THREE.Group {
       fileName = gsPath.split('/').pop() + '.gvrm';
     }
 
-    _downloadBlob(content, fileName);
+    if (gvrm.url) URL.revokeObjectURL(gvrm.url);
+    gvrm.url = URL.createObjectURL(content);
+    if (download) _downloadURL(gvrm.url, fileName);
 
     if (savePly) {
       console.log('savePly!');
       const plyBlob = new Blob([plyBuffer], { type: 'application/octet-stream' });
       const plyFileName = fileName.replace('.gvrm', '_processed.ply');
-      _downloadBlob(plyBlob, plyFileName);
+      const url = URL.createObjectURL(plyBlob);
+      _downloadURL(url, plyFileName);
+      URL.revokeObjectURL(url);
     }
 
-    function _downloadBlob(blob, fileName) {
-      const url = URL.createObjectURL(blob);
+    function _downloadURL(url, name) {
       const a = document.createElement('a');
       a.href = url;
-      a.download = fileName;
+      a.download = name;
       a.click();
-      if (blob === content && gvrm.url) {  // GVRM
-        URL.revokeObjectURL(gvrm.url);
-      }
-      if (blob === content) {  // GVRM
-        gvrm.url = url;
-      }
-       else {  // PLY
-        URL.revokeObjectURL(url);
-      }
     }
   }
 
@@ -292,8 +286,8 @@ export class GVRM extends THREE.Group {
     this.isReady = true;
   }
 
-  async save(vrmPath, gsPath, boneOperations, modelScale, fileName, savePly=false) {
-    await GVRM.save(this, vrmPath, gsPath, boneOperations, modelScale, fileName, savePly);
+  async save(vrmPath, gsPath, boneOperations, modelScale, fileName, savePly=false, download=true) {
+    await GVRM.save(this, vrmPath, gsPath, boneOperations, modelScale, fileName, savePly, download);
   }
 
   async remove(scene) {

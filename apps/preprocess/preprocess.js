@@ -693,13 +693,27 @@ function getSearchAreaCircle(centroid, distXZ, floorY) {
 }
 
 
-export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage = null, useGPU = false, nobg = false, nocheck = false, fileName = null, savePly = false, hints = null) {
+export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage = null, useGPU = false, nobg = false, nocheck = false, fileName = null, savePly = false, hints = null, { exportOnly = false, onPoseDiagnostic } = {}) {
   let gs, character, gs0, gsPaths, centroid, heights, distXZ, centroidHead, circle, circleHead, radius, boneOperations;
   const gsPathOrig = gsPath;
   let vrmScale = null;
   const cameraPosition0 = new THREE.Vector3().copy(camera.position);
-  const poseDetector = new PoseDetector(scene, camera, renderer);
-  let loadingSpinner = new DropInViewer().viewer.loadingSpinner;
+  const poseDetector = new PoseDetector(scene, camera, renderer, undefined, undefined, undefined, onPoseDiagnostic);
+  const loadingSpinner = new DropInViewer().viewer.loadingSpinner;
+  // Handle early model-load failures until the first capture awaits the same promise.
+  if (exportOnly) poseDetector.loadingPromise.catch(() => {});
+
+  async function releaseExportResources() {
+    for (const splats of [gs, gs0]) {
+      if (!splats) continue;
+      scene.remove(splats);
+      await splats.viewer.dispose();
+    }
+    for (const url of gsPaths ?? []) URL.revokeObjectURL(url);
+    loadingSpinner.removeAllTasks();
+    loadingSpinner.setContainer(null);
+    await poseDetector.loadingPromise.then(() => poseDetector.detector.dispose(), () => {});
+  }
   console.log("hints", hints);
 
   async function moveCameraAndDetect_(camera, scene, renderer, poseDetector, angle, radius, radiusMultiplier = 1.0, visualize = true) {
@@ -1144,7 +1158,9 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
           await assignSplatsToPointsGL(character, gs, pmc.capsules, capsuleBoneIndex);
         }
 
-        await gvrm.save(vrmPath, gsPath, boneOperations, vrmScale, fileName, savePly);
+        await gvrm.save(vrmPath, gsPath, boneOperations, vrmScale, fileName, savePly, !exportOnly);
+        // Export callers can reopen the result in the viewer when needed.
+        if (exportOnly) return;
 
         // Store the new URL before cleaning up old objects
         const newGvrmUrl = gvrm.url;
@@ -1179,6 +1195,8 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
       } catch (error) {
         console.error(`Error in preprocess2: ${error.message}`);
         throw new Error(`Error in preprocess2: ${error.message}`);
+      } finally {
+        if (exportOnly) await releaseExportResources();
       }
     }
 
@@ -1196,8 +1214,12 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
     if (hints && hints.retry <= 1) {
       console.error("Retry with hints!", hints);
 
-      if (gs0) await gs0.viewer.dispose();
-      if (gs) await gs.viewer.dispose();
+      if (exportOnly) {
+        await releaseExportResources();
+      } else {
+        if (gs0) await gs0.viewer.dispose();
+        if (gs) await gs.viewer.dispose();
+      }
       if (circle) {
         scene.remove(circle);
         circle.geometry.dispose();
@@ -1214,8 +1236,12 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
       const el = document.getElementById("error-display");
       if (el) el.style.visibility = "hidden";
 
-      const promise1 = preprocess(vrmPath, gsPathOrig, scene, camera, renderer, stage, useGPU, nobg, nocheck, fileName, savePly, hints);
+      const promise1 = preprocess(vrmPath, gsPathOrig, scene, camera, renderer, stage, useGPU, nobg, nocheck, fileName, savePly, hints, { exportOnly, onPoseDiagnostic });
       return promise1;
+    }
+    if (exportOnly) {
+      await releaseExportResources();
+      throw error;
     }
     await saveError(`Preprocessing failed: ${error.message}`, fileName || "unknown");
     return { 'error': error.message };

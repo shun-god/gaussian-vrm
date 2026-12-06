@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>GVRM モバイルビューア</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; height: 100vh; height: 100dvh; display: grid;
+      grid-template-rows: minmax(0, 1fr) auto; color: #f0f3fa; background: #10131a;
+      font: 16px system-ui, sans-serif;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right)
+        env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    #viewport { position: relative; min-width: 0; overflow: hidden; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+    #status { position: absolute; inset: 8px 10px auto; margin: 0; pointer-events: none; }
+    #reload { position: absolute; top: 64px; left: 10px; }
+    section { max-height: 55dvh; overflow: auto; padding: 8px 10px; }
+    .controls { display: flex; gap: 6px; flex-wrap: wrap; }
+    button, select {
+      min-height: 48px; font: inherit; color: inherit; background: #242c3b;
+      border: 1px solid #73819a; border-radius: 8px; padding: 0 10px;
+    }
+    button:disabled, select:disabled { opacity: .5; }
+    pre { max-height: 100px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+      "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@2.1.0/lib/three-vrm.module.js",
+      "three/addons/controls/OrbitControls.js": "./lib/OrbitControls.js",
+      "three/addons/controls/TrackballControls.js": "./lib/TrackballControls.js",
+      "gaussian-splats-3d": "./lib/gaussian-splats-3d.module.js",
+      "jszip": "https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm"
+    }
+  }
+  </script>
+</head>
+<body>
+  <main id="viewport" aria-label="3D ビュー">
+    <p id="status" role="status">ビューアを起動中…</p>
+    <button id="reload" hidden>再読み込み</button>
+  </main>
+  <section aria-label="ビューア操作">
+    <div class="controls">
+      <input id="avatar-file" type="file" accept=".gvrm" hidden>
+      <input id="motion-file" type="file" accept=".fbx" hidden>
+      <button id="open-avatar" disabled>GVRM を開く</button>
+      <button id="open-motion" disabled>FBX を開く</button>
+      <button id="playback" disabled>一時停止</button>
+      <select id="motion" aria-label="内蔵アニメーション" disabled></select>
+      <button id="change-motion" disabled>内蔵 FBX に切替</button>
+    </div>
+    <div id="debug" hidden>
+      <button id="copy">ログをコピー</button>
+      <pre id="log" tabindex="0" aria-label="デバッグログ"></pre>
+    </div>
+  </section>
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GVRM } from './gvrm-format/gvrm.js';
+
+    const params = new URLSearchParams(location.search);
+    const byId = (id) => document.getElementById(id);
+    const viewport = byId('viewport');
+    const status = byId('status');
+    const motion = byId('motion');
+    const playback = byId('playback');
+    const debug = byId('debug');
+    const logPanel = byId('log');
+    const openAvatar = byId('open-avatar');
+    const openMotion = byId('open-motion');
+    const changeMotion = byId('change-motion');
+    const motions = [
+      'Idle', 'Acknowledging', 'Around', 'Breathing', 'Chicken Dance', 'Dizzy Idle',
+      'Gangnam Style', 'Happy Idle', 'Jab Cross', 'Listening', 'Pointing', 'Shrugging',
+      'Walking', 'Warrior'
+    ];
+    for (const name of motions) motion.add(new Option(name, name));
+
+    debug.hidden = params.get('debug') !== '1';
+    function log(message) {
+      if (debug.hidden) return;
+      logPanel.textContent = (logPanel.textContent + message + '\n').slice(-8000);
+      logPanel.scrollTop = logPanel.scrollHeight;
+    }
+    function report(message) {
+      status.textContent = message;
+      log(message);
+    }
+    byId('copy').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(logPanel.textContent);
+        byId('copy').textContent = 'コピー済み';
+      } catch {
+        byId('copy').textContent = 'ログを選択してコピー';
+      }
+    };
+    byId('reload').onclick = () => location.reload();
+
+    function start() {
+      const renderer = new THREE.WebGLRenderer({
+        powerPreference: 'high-performance', antialias: params.get('aa') === '1'
+      });
+      viewport.prepend(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x10131a);
+      const camera = new THREE.PerspectiveCamera(65, 1, 0.01, 2000);
+      camera.position.set(0, 0.8, 2.4);
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.touches.ONE = THREE.TOUCH.ROTATE;
+      controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+      controls.enableDamping = true;
+      controls.minDistance = 0.1;
+      controls.update();
+
+      let dpr = Math.min(devicePixelRatio, 1.5);
+      function resize() {
+        const { clientWidth: width, clientHeight: height } = viewport;
+        if (!width || !height) return;
+        renderer.setPixelRatio(dpr);
+        renderer.setSize(width, height, false);
+        camera.aspect = width / height;
+        camera.updateProjectionMatrix();
+      }
+      new ResizeObserver(resize).observe(viewport);
+      resize();
+
+      let gvrm;
+      let lost = false;
+      let busy = false;
+      let previousFrame;
+      let frameTimes = [];
+      let slowWindows = 0;
+
+      function updateButtons() {
+        openAvatar.disabled = busy || lost;
+        openMotion.disabled = busy || lost || !gvrm;
+        changeMotion.disabled = motion.disabled = openMotion.disabled;
+        playback.disabled = busy || lost || !gvrm?.character.action;
+      }
+
+      function resetFrameStats() {
+        previousFrame = undefined;
+        frameTimes = [];
+        slowWindows = 0;
+      }
+
+      renderer.domElement.addEventListener('webglcontextlost', (event) => {
+        event.preventDefault();
+        lost = true;
+        renderer.setAnimationLoop(null);
+        updateButtons();
+        report('WebGL が停止した。ページを再読み込みしてね。');
+        byId('reload').hidden = false;
+      });
+
+      document.addEventListener('visibilitychange', () => {
+        resetFrameStats();
+        if (!document.hidden) gvrm?.character?.clock.getDelta();
+      });
+
+      async function run(task) {
+        if (busy || lost) return;
+        busy = true;
+        resetFrameStats();
+        updateButtons();
+        try {
+          await task();
+        } catch (error) {
+          if (!lost) report(`読み込み失敗。ファイルを確認して再選択してね。 ${error.message}`);
+        } finally {
+          busy = false;
+          updateButtons();
+        }
+      }
+
+      async function loadMotion(url, name) {
+        if (!gvrm || lost) return;
+        await gvrm.changeFBX(url);
+        if (lost) return;
+        gvrm.character.clock.getDelta();
+        gvrm.character.currentMixer.timeScale = 1;
+        playback.textContent = '一時停止';
+        report(`アニメーション · ${name}`);
+      }
+
+      function loadAvatar(url, name) {
+        return run(async () => {
+          report(`読み込み中 · ${name}`);
+          const previous = gvrm;
+          gvrm = null;
+          if (previous) await previous.remove(scene);
+          gvrm = await GVRM.load(url, scene, camera, renderer, name);
+          await loadMotion('./assets/Idle.fbx', 'Idle');
+          motion.value = 'Idle';
+        });
+      }
+
+      function connectFile(inputId, button, extension, load) {
+        const input = byId(inputId);
+        button.onclick = () => input.click();
+        input.onchange = async () => {
+          const file = input.files[0];
+          input.value = '';
+          if (!file || lost) return;
+          if (!file.name.toLowerCase().endsWith(extension)) {
+            report(`${extension} ファイルを選んでね。`);
+            return;
+          }
+          const url = URL.createObjectURL(file);
+          try {
+            await load(url, file.name);
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+        };
+      }
+
+      connectFile('avatar-file', openAvatar, '.gvrm', loadAvatar);
+      connectFile('motion-file', openMotion, '.fbx', (url, name) => run(() => loadMotion(url, name)));
+      changeMotion.onclick = () => run(() => loadMotion(
+        `./assets/${encodeURIComponent(motion.value)}.fbx`, motion.value
+      ));
+      playback.onclick = () => {
+        const mixer = gvrm.character.currentMixer;
+        mixer.timeScale = mixer.timeScale === 0 ? 1 : 0;
+        playback.textContent = mixer.timeScale === 0 ? '再生' : '一時停止';
+      };
+
+      renderer.setAnimationLoop((time) => {
+        if (document.hidden || lost) return;
+        if (!busy && gvrm) {
+          if (previousFrame !== undefined) frameTimes.push(time - previousFrame);
+          previousFrame = time;
+          if (frameTimes.length === 90) {
+            const fps = 1000 * frameTimes.length / frameTimes.reduce((sum, ms) => sum + ms, 0);
+            frameTimes.sort((a, b) => a - b);
+            const p95 = frameTimes[Math.ceil(frameTimes.length * 0.95) - 1];
+            log(`FPS ${fps.toFixed(1)} · p95 ${p95.toFixed(1)} ms · DPR ${dpr}`);
+            frameTimes = [];
+            slowWindows = p95 > 38 ? slowWindows + 1 : 0;
+            if (slowWindows >= 3 && dpr > 1) {
+              dpr = dpr > 1.25 ? 1.25 : 1;
+              log(`DPR → ${dpr}`);
+              resize();
+              resetFrameStats();
+            }
+          }
+          gvrm.update();
+        }
+        controls.update();
+        renderer.render(scene, camera);
+      });
+
+      report('GVRM ファイルを選んでね。');
+      updateButtons();
+      const sample = params.get('gvrm');
+      if (/^sample[1-9]$/.test(sample)) loadAvatar(`./assets/${sample}.gvrm`, `${sample}.gvrm`);
+    }
+
+    try {
+      start();
+    } catch (error) {
+      report(`WebGL を起動できなかった。ブラウザを再起動して再読み込みしてね。 ${error.message}`);
+      byId('reload').hidden = false;
+    }
+  </script>
+</body>
+</html>

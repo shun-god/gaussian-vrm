@@ -5,12 +5,9 @@
 import * as THREE from 'three';
 
 /**
- * Creates a WebGL2 context and initializes shaders
- * @param {string} vertexShaderSource - Vertex shader source code
- * @param {string} fragmentShaderSource - Fragment shader source code
- * @returns {Object} WebGL2 context and shader program
+ * Creates a private context for one assignment pass.
  */
-export function initializeWebGL(vertexShaderSource, fragmentShaderSource) {
+export function createAssignmentContext() {
   // Create a canvas for rendering
   const canvas = document.createElement('canvas');
   canvas.width = 1024; // Width of the computation texture
@@ -21,6 +18,16 @@ export function initializeWebGL(vertexShaderSource, fragmentShaderSource) {
   if (!gl) {
       throw new Error('WebGL2 not supported');
   }
+  return gl;
+}
+
+export function releaseAssignmentContext(gl) {
+  // No other renderer uses this canvas. Release the driver resources now.
+  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  gl.canvas.width = gl.canvas.height = 0;
+}
+
+export function createAssignmentProgram(gl, vertexShaderSource, fragmentShaderSource) {
   
   // Create vertex shader
   const vertexShader = gl.createShader(gl.VERTEX_SHADER);
@@ -47,21 +54,24 @@ export function initializeWebGL(vertexShaderSource, fragmentShaderSource) {
       throw new Error('Shader program linking failed: ' + gl.getProgramInfoLog(program));
   }
   
-  return { gl, program, canvas };
+  gl.deleteShader(vertexShader);
+  gl.deleteShader(fragmentShader);
+  return program;
 }
 
 /**
  * Creates a data texture from splat center positions using THREE.js DataTexture
- * Uses fixed dimensions (4096x1024) as in the reference code
+ * Stores one splat per texel in row-major order.
  * @param {Float32Array} centers0 - Array of center positions in x,y,z format
  * @param {Number} splatCount - Number of splats
  * @returns {THREE.DataTexture} Created texture
  */
-export function createSplatPositionTexture(centers0, splatCount) {
-  // Fixed dimensions as in the reference code
-  const width = 4096;
-  const height = 1024;
-  
+export function createSplatPositionTexture(centers0, splatCount, maxTextureSize) {
+  if (!splatCount || splatCount > maxTextureSize ** 2) {
+    throw new Error(`点数 ${splatCount} をテクスチャに格納できない（上限 ${maxTextureSize} × ${maxTextureSize}）`);
+  }
+  const width = Math.min(splatCount, maxTextureSize);
+  const height = Math.ceil(splatCount / width);
   console.log(`Creating splat position texture: ${width}x${height} for ${splatCount} splats`);
   
   // Prepare the data array (RGBA format)
@@ -73,13 +83,7 @@ export function createSplatPositionTexture(centers0, splatCount) {
     const y = centers0[i * 3 + 1];
     const z = centers0[i * 3 + 2];
     
-    // Calculate texture position using the reference method
-    const d2 = i / width;
-    const y2 = Math.floor(d2);
-    const x2 = d2 - y2;
-    
-    const index = (y2 * width + Math.floor(x2 * width)) * 4;
-    
+    const index = i * 4;
     // Normalize to 0-1 range for texture storage
     rgbaData[index + 0] = (x + 1.0) / 2.0; // R = normalized x
     rgbaData[index + 1] = (y + 1.0) / 2.0; // G = normalized y

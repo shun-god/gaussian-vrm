@@ -10,6 +10,17 @@ import { PLYParser } from './ply.js';
 import JSZip from 'jszip'
 
 
+// Shared by the loader and the mobile export quality check.
+export function isSplatHiddenOnLoad(relativePoses, boneIndex, index) {
+  const offset = index * 3;
+  const distance = Math.sqrt(
+    relativePoses[offset] ** 2 + relativePoses[offset + 1] ** 2 + relativePoses[offset + 2] ** 2
+  );
+  if (boneIndex === 57) return distance > 0.3;  // head
+  if (boneIndex == 21 || boneIndex == 19) return distance > 0.1;  // feet
+  return distance > 0.2;
+}
+
 export class GVRM extends THREE.Group {
   constructor(character, gs) {
     super();
@@ -103,15 +114,19 @@ export class GVRM extends THREE.Group {
     console.log('Loading GVRM:', url);
     const response = await fetch(url);
     const zip = await JSZip.loadAsync(response.arrayBuffer());
-    const vrmBuffer = await zip.file('model.vrm').async('arraybuffer');
-    const plyBuffer = await zip.file('model.ply').async('arraybuffer');
-    const extraData = JSON.parse(await zip.file('data.json').async('text'));
+    const vrmFile = zip.file('model.vrm');
+    const plyFile = zip.file('model.ply');
+    const dataFile = zip.file('data.json');
+    if (!vrmFile || !plyFile || !dataFile) {
+      throw new Error('Expected model.vrm, model.ply, and data.json at the archive root.');
+    }
+    const vrmBuffer = await vrmFile.async('arraybuffer');
+    const plyBuffer = await plyFile.async('arraybuffer');
+    const extraData = JSON.parse(await dataFile.async('text'));
 
     const vrmBlob = new Blob([vrmBuffer], { type: 'application/octet-stream' });
-    const vrmUrl = URL.createObjectURL(vrmBlob);
 
     const plyBlob = new Blob([plyBuffer], { type: 'application/octet-stream' });
-    const plyUrl = URL.createObjectURL(plyBlob);
 
     const modelScale = extraData.modelScale;
     const boneOperations = extraData.boneOperations;
@@ -120,16 +135,31 @@ export class GVRM extends THREE.Group {
       extraData.splatRelativePoses = extraData.relativePoses;
     }
 
-    const character = await GVRM.initVRM(
-      vrmUrl, scene, camera, renderer, modelScale, boneOperations);
+    const vrmUrl = URL.createObjectURL(vrmBlob);
+    let character;
+    try {
+      character = await GVRM.initVRM(vrmUrl, scene, camera, renderer, modelScale, boneOperations);
+    } finally {
+      URL.revokeObjectURL(vrmUrl);
+    }
 
     // dynamic sort (choose one splat sort)
     const { sceneSplatIndices, boneSceneMap } = GVRM.sortSplatsByBones(extraData);
     // const { sceneSplatIndices, vertexSceneMap } = GVRM.sortSplatsByVertices(extraData);
     const parser = new PLYParser();
-    const sceneUrls  = await parser.splitPLY(plyUrl, sceneSplatIndices);
-
-    const gs = await GVRM.initGS(sceneUrls, extraData.gsPosition, extraData.gsQuaternion, scene);
+    const plyUrl = URL.createObjectURL(plyBlob);
+    let sceneUrls;
+    try {
+      sceneUrls = await parser.splitPLY(plyUrl, sceneSplatIndices);
+    } finally {
+      URL.revokeObjectURL(plyUrl);
+    }
+    let gs;
+    try {
+      gs = await GVRM.initGS(sceneUrls, extraData.gsPosition, extraData.gsQuaternion, scene);
+    } finally {
+      for (const sceneUrl of sceneUrls) URL.revokeObjectURL(sceneUrl);
+    }
 
     const gvrm = new GVRM(character, gs);
     gvrm.modelScale = modelScale;
@@ -147,22 +177,11 @@ export class GVRM extends THREE.Group {
     gvrm.gs.splatVertexIndices = extraData.splatVertexIndices;
     gvrm.gs.splatBoneIndices = extraData.splatBoneIndices;
     gvrm.gs.splatRelativePoses = extraData.splatRelativePoses;
-    GVRM.gsCustomizeMaterial(character, gs);
+    GVRM.gsCustomizeMaterial(character, gs, renderer.capabilities.maxTextureSize);
 
     // cleanup splats that are too far from the associated bone
     for (let i = 0; i < gvrm.gs.splatCount; i++) {
-      let distance = Math.sqrt(
-        gvrm.gs.splatRelativePoses[i * 3 + 0] ** 2 +
-        gvrm.gs.splatRelativePoses[i * 3 + 1] ** 2 +
-        gvrm.gs.splatRelativePoses[i * 3 + 2] ** 2
-      );
-      if (gvrm.gs.splatBoneIndices[i] !== 57 && distance > 0.2) {  // exclude head
-        gvrm.gs.colors[i * 4 + 3] = 0;
-      } else if (gvrm.gs.splatBoneIndices[i] == 21 && distance > 0.1) {  // left foot
-        gvrm.gs.colors[i * 4 + 3] = 0;
-      } else if (gvrm.gs.splatBoneIndices[i] == 19 && distance > 0.1) {  // right foot
-        gvrm.gs.colors[i * 4 + 3] = 0;
-      } else if (gvrm.gs.splatBoneIndices[i] === 57 && distance > 0.3) {  // head
+      if (isSplatHiddenOnLoad(gvrm.gs.splatRelativePoses, gvrm.gs.splatBoneIndices[i], i)) {
         gvrm.gs.colors[i * 4 + 3] = 0;
       }
     }
@@ -202,10 +221,7 @@ export class GVRM extends THREE.Group {
     return gvrm;
   }
 
-  static async save(gvrm, vrmPath, gsPath, boneOperations, modelScale, fileName, savePly=false) {
-    const vrmBuffer = await fetch(vrmPath).then(response => response.arrayBuffer());
-    const plyBuffer = await fetch(gsPath).then(response => response.arrayBuffer());
-
+  static async save(gvrm, vrmPath, gsPath, boneOperations, modelScale, fileName, savePly=false, download=true, onStage, onMetadataReady) {
     const extraData = {
       modelScale: modelScale,
       boneOperations: boneOperations,
@@ -216,13 +232,52 @@ export class GVRM extends THREE.Group {
       splatRelativePoses: gvrm.gs.splatRelativePoses,
     };
 
+    if (onMetadataReady) await onMetadataReady(extraData);
+    onStage?.('packageInputs');
+    const vrmBuffer = await fetch(vrmPath).then(response => response.arrayBuffer());
+    const plyBuffer = await fetch(gsPath).then(response => response.arrayBuffer());
     const zip = new JSZip();
 
     zip.file('model.vrm', vrmBuffer);
     zip.file('model.ply', plyBuffer);
-    zip.file('data.json', JSON.stringify(extraData, null, 2));
+    onStage?.('packageJson');
+    zip.file('data.json', JSON.stringify(extraData, null, download ? 2 : undefined));
 
-    const content = await zip.generateAsync({ type: 'blob' });
+    onStage?.('packageZip');
+    const content = download ? await zip.generateAsync({ type: 'blob' }) :
+      await new Promise((resolve, reject) => {
+        // Freeze small groups as the ZIP arrives. Final assembly uses immutable Blobs.
+        const parts = [];
+        let chunks = [];
+        let bytes = 0;
+        function flush() {
+          if (bytes) parts.push(new Blob(chunks));
+          chunks = [];
+          bytes = 0;
+        }
+        const stream = zip.generateInternalStream({ type: 'uint8array', streamFiles: true });
+        stream
+          .on('data', part => {
+            try {
+              chunks.push(part);
+              bytes += part.byteLength;
+              if (bytes >= 1024 * 1024) flush();
+            } catch (error) {
+              stream.pause();
+              reject(error);
+            }
+          })
+          .on('error', reject)
+          .on('end', () => {
+            try {
+              onStage?.('packageBlob');
+              flush();
+              resolve(new Blob(parts, { type: 'application/zip' }));
+            } catch (error) {
+              reject(error);
+            }
+          }).resume();
+      });
 
     if (!fileName && gsPath.endsWith('.ply')) {
       fileName = gsPath.split('/').pop().replace('.ply', '.gvrm');
@@ -230,30 +285,25 @@ export class GVRM extends THREE.Group {
       fileName = gsPath.split('/').pop() + '.gvrm';
     }
 
-    _downloadBlob(content, fileName);
+    onStage?.('packageURL');
+    if (gvrm.url) URL.revokeObjectURL(gvrm.url);
+    gvrm.url = URL.createObjectURL(content);
+    if (download) _downloadURL(gvrm.url, fileName);
 
     if (savePly) {
       console.log('savePly!');
       const plyBlob = new Blob([plyBuffer], { type: 'application/octet-stream' });
       const plyFileName = fileName.replace('.gvrm', '_processed.ply');
-      _downloadBlob(plyBlob, plyFileName);
+      const url = URL.createObjectURL(plyBlob);
+      _downloadURL(url, plyFileName);
+      URL.revokeObjectURL(url);
     }
 
-    function _downloadBlob(blob, fileName) {
-      const url = URL.createObjectURL(blob);
+    function _downloadURL(url, name) {
       const a = document.createElement('a');
       a.href = url;
-      a.download = fileName;
+      a.download = name;
       a.click();
-      if (blob === content && gvrm.url) {  // GVRM
-        URL.revokeObjectURL(gvrm.url);
-      }
-      if (blob === content) {  // GVRM
-        gvrm.url = url;
-      }
-       else {  // PLY
-        URL.revokeObjectURL(url);
-      }
     }
   }
 
@@ -292,8 +342,8 @@ export class GVRM extends THREE.Group {
     this.isReady = true;
   }
 
-  async save(vrmPath, gsPath, boneOperations, modelScale, fileName, savePly=false) {
-    await GVRM.save(this, vrmPath, gsPath, boneOperations, modelScale, fileName, savePly);
+  async save(vrmPath, gsPath, boneOperations, modelScale, fileName, savePly=false, download=true, onStage, onMetadataReady) {
+    await GVRM.save(this, vrmPath, gsPath, boneOperations, modelScale, fileName, savePly, download, onStage, onMetadataReady);
   }
 
   async remove(scene) {
@@ -455,7 +505,7 @@ export class GVRM extends THREE.Group {
   }
 
 
-  static gsCustomizeMaterial(character, gs) {
+  static gsCustomizeMaterial(character, gs, maxTextureSize = 4096) {
 
     gs.splatMesh.material = gs.splatMesh.material.clone();
     gs.splatMesh.material.needsUpdate = true;
@@ -471,13 +521,20 @@ export class GVRM extends THREE.Group {
     const gsVertexIndices = gs.splatVertexIndices;
     const gsRelativePoses = gs.splatRelativePoses;
 
-    const meshPositionData = new Float32Array(4096*1024*4);
-    const meshNormalData = new Float32Array(4096*1024*4);
-    const meshSkinIndexData = new Float32Array(4096*1024*4);
-    const meshSkinWeightData = new Float32Array(4096*1024*4);
-    const gsMeshVertexIndexData = new Float32Array(4096*1024*4);
-    const gsMeshRelativePosData = new Float32Array(4096*1024*4);
-
+    function textureLayout(count) {
+      const width = Math.max(1, Math.min(count, maxTextureSize));
+      const height = Math.max(1, Math.ceil(count / width));
+      if (height > maxTextureSize) throw new Error('Model exceeds the WebGL texture size limit');
+      return { width, height, elements: width * height * 4 };
+    }
+    const meshLayout = textureLayout(meshVertexCount);
+    const splatLayout = textureLayout(gs.splatCount);
+    const meshPositionData = new Float32Array(meshLayout.elements);
+    const meshNormalData = new Float32Array(meshLayout.elements);
+    const meshSkinIndexData = new Float32Array(meshLayout.elements);
+    const meshSkinWeightData = new Float32Array(meshLayout.elements);
+    const gsMeshVertexIndexData = new Float32Array(splatLayout.elements);
+    const gsMeshRelativePosData = new Float32Array(splatLayout.elements);
     GVRMUtils.addChannels(meshPositions, meshPositionData, meshVertexCount, 1);
     GVRMUtils.addChannels(meshNormals, meshNormalData, meshVertexCount, 1);
     meshSkinIndexData.set(meshSkinIndices);
@@ -486,18 +543,22 @@ export class GVRM extends THREE.Group {
     GVRMUtils.addChannels(gsRelativePoses, gsMeshRelativePosData, gs.splatCount, 1);
 
     const meshPositionTexture = GVRMUtils.createDataTexture(
-      meshPositionData, 4096, 1024, THREE.RGBAFormat, THREE.FloatType);
+      meshPositionData, meshLayout.width, meshLayout.height, THREE.RGBAFormat, THREE.FloatType);
     const meshNormalTexture = GVRMUtils.createDataTexture(
-      meshNormalData, 4096, 1024, THREE.RGBAFormat, THREE.FloatType);
+      meshNormalData, meshLayout.width, meshLayout.height, THREE.RGBAFormat, THREE.FloatType);
     const meshSkinIndexTexture = GVRMUtils.createDataTexture(
-      meshSkinIndexData, 4096, 1024, THREE.RGBAFormat, THREE.FloatType);
+      meshSkinIndexData, meshLayout.width, meshLayout.height, THREE.RGBAFormat, THREE.FloatType);
     const meshSkinWeightTexture = GVRMUtils.createDataTexture(
-      meshSkinWeightData, 4096, 1024, THREE.RGBAFormat, THREE.FloatType);
+      meshSkinWeightData, meshLayout.width, meshLayout.height, THREE.RGBAFormat, THREE.FloatType);
     const gsMeshVertexIndexTexture = GVRMUtils.createDataTexture(
-      gsMeshVertexIndexData, 4096, 1024, THREE.RGBAFormat, THREE.FloatType);
+      gsMeshVertexIndexData, splatLayout.width, splatLayout.height, THREE.RGBAFormat, THREE.FloatType);
     const gsMeshRelativePosTexture = GVRMUtils.createDataTexture(
-      gsMeshRelativePosData, 4096, 1024, THREE.RGBAFormat, THREE.FloatType);
+      gsMeshRelativePosData, splatLayout.width, splatLayout.height, THREE.RGBAFormat, THREE.FloatType);
 
+    gs.splatMesh.material.addEventListener('dispose', () => {
+      for (const texture of [meshPositionTexture, meshNormalTexture, meshSkinIndexTexture,
+        meshSkinWeightTexture, gsMeshVertexIndexTexture, gsMeshRelativePosTexture]) texture.dispose();
+    });
     gs.splatMesh.material.onBeforeCompile = function (shader) {
       shader.uniforms.meshPositionTexture = { value: meshPositionTexture };
       shader.uniforms.meshNormalTexture = { value: meshNormalTexture };
@@ -622,22 +683,18 @@ export class GVRM extends THREE.Group {
       shader.vertexShader = shader.vertexShader.replace(
         'vec3 splatCenter = uintBitsToFloat(uvec3(sampledCenterColor.gba));',
         `
-        vec2 samplerUV2 = vec2(0.0, 0.0);
-        float d2 = float(splatIndex) / 4096.0;
-        samplerUV2.y = float(floor(d2)) / 1024.0;
-        samplerUV2.x = fract(d2);
-        float meshVertexIndex = texture2D(gsMeshVertexIndexTexture, samplerUV2).r;
-        vec3 relativePos = texture2D(gsMeshRelativePosTexture, samplerUV2).rgb;
+        int splatWidth = textureSize(gsMeshVertexIndexTexture, 0).x;
+        int splatID = int(splatIndex);
+        ivec2 splatTexel = ivec2(splatID % splatWidth, splatID / splatWidth);
+        int vertexID = int(texelFetch(gsMeshVertexIndexTexture, splatTexel, 0).r);
+        vec3 relativePos = texelFetch(gsMeshRelativePosTexture, splatTexel, 0).rgb;
 
-        vec2 samplerUV3 = vec2(0.0, 0.0);
-        float d3 = float(meshVertexIndex) / 4096.0;
-        samplerUV3.y = float(floor(d3)) / 1024.0;
-        samplerUV3.x = fract(d3);
-        vec3 transformed = texture2D(meshPositionTexture, samplerUV3).rgb;
-        vec3 objectNormal = texture2D(meshNormalTexture, samplerUV3).rgb;
-        vec4 skinIndex = texture2D(meshSkinIndexTexture, samplerUV3);
-        vec4 skinWeight = texture2D(meshSkinWeightTexture, samplerUV3);
-
+        int vertexWidth = textureSize(meshPositionTexture, 0).x;
+        ivec2 vertexTexel = ivec2(vertexID % vertexWidth, vertexID / vertexWidth);
+        vec3 transformed = texelFetch(meshPositionTexture, vertexTexel, 0).rgb;
+        vec3 objectNormal = texelFetch(meshNormalTexture, vertexTexel, 0).rgb;
+        vec4 skinIndex = texelFetch(meshSkinIndexTexture, vertexTexel, 0);
+        vec4 skinWeight = texelFetch(meshSkinWeightTexture, vertexTexel, 0);
         mat4 boneMatX0 = getBoneMatrix0( skinIndex.x );
         mat4 boneMatY0 = getBoneMatrix0( skinIndex.y );
         mat4 boneMatZ0 = getBoneMatrix0( skinIndex.z );

@@ -937,7 +937,7 @@ export async function preprocess(
   fileName = null,
   savePly = false,
   hints = null,
-  { exportOnly = false, onPoseDiagnostic, onStage, onGpuDiagnostic, poseModelType = 'full', poseInputHeight = 720 } = {},
+  { exportOnly = false, onPoseDiagnostic, onStage, onGpuDiagnostic, poseModelType = 'full', poseInputHeight = 720, poseConfigURL = './config/vroid-pose.json' } = {},
 ) {
   let gs,
     character,
@@ -952,6 +952,7 @@ export async function preprocess(
     radius,
     boneOperations;
   const gsPathOrig = gsPath;
+  let initialBoneOperations;
   let vrmScale = null;
   const cameraPosition0 = new THREE.Vector3().copy(camera.position);
   const poseDetector = new PoseDetector(
@@ -1026,6 +1027,10 @@ export async function preprocess(
 
   try {
     onStage?.("prepare");
+    const poseConfig = await fetch(poseConfigURL);
+    if (!poseConfig.ok) throw new Error(`骨補正設定を読み込めない（HTTP ${poseConfig.status}）`);
+    ({ boneOperations: initialBoneOperations } = await poseConfig.json());
+    boneOperations = structuredClone(initialBoneOperations);
     if (stage === null) {
       stage = "0";
     }
@@ -1102,6 +1107,7 @@ export async function preprocess(
         camera,
         renderer,
         vrmScale,
+        initialBoneOperations,
       );
     } catch (error) {
       console.error(`Error loading main GS or VRM: ${error.message}`);
@@ -1124,6 +1130,7 @@ export async function preprocess(
           camera,
           renderer,
           vrmScale,
+          initialBoneOperations,
         );
         character.currentVrm.scene.position.z = 0.02;
 
@@ -1343,10 +1350,7 @@ export async function preprocess(
     // apply bone operations
     if (stage < 2) {
       try {
-        // temp bone operations
-        let response = await fetch("./assets/default.json");
-        const params = await response.json();
-        boneOperations = params.boneOperations;
+        const rotations = Object.fromEntries(boneOperations.map(({ boneName, rotation }) => [boneName, rotation]));
 
         // front camera
         await moveCameraAndDetect_(
@@ -1371,7 +1375,7 @@ export async function preprocess(
 
           const angleDegrees = angleRadians * (180 / Math.PI);
           // console.log(angleDegrees, -180.0 - angleDegrees);
-          boneOperations[2]["rotation"]["z"] = -angleDegrees;
+          rotations.leftUpperArm.z = -angleDegrees;
 
           // Left hand is positioned further in the -X than the left elbow.
           // const point13 = poseDetector.keypointAxes.get(13).position;
@@ -1410,7 +1414,7 @@ export async function preprocess(
           const angleDegrees = angleRadians * (180 / Math.PI);
           // console.log(angleDegrees, -180.0 - angleDegrees);
           // console.log(boneOperations);
-          boneOperations[3]["rotation"]["z"] = -180.0 - angleDegrees;
+          rotations.rightUpperArm.z = -180.0 - angleDegrees;
 
           // Right hand is positioned further in the +X than the right elbow.
           // const point14 = poseDetector.keypointAxes.get(14).position;
@@ -1448,7 +1452,7 @@ export async function preprocess(
 
           const angleDegrees = angleRadians * (180 / Math.PI);
           // console.log(angleDegrees, -90.0 - angleDegrees);
-          boneOperations[4]["rotation"]["z"] = -90.0 - angleDegrees;
+          rotations.leftUpperLeg.z = -90.0 - angleDegrees;
         }
 
         {
@@ -1463,7 +1467,7 @@ export async function preprocess(
 
           const angleDegrees = angleRadians * (180 / Math.PI);
           // console.log(angleDegrees, -90.0 - angleDegrees);
-          boneOperations[5]["rotation"]["z"] = -90.0 - angleDegrees;
+          rotations.rightUpperLeg.z = -90.0 - angleDegrees;
         }
 
         // smooth camera move
@@ -1501,7 +1505,7 @@ export async function preprocess(
           const angleRadians = Math.atan2(dy, dx);
 
           const angleDegrees = angleRadians * (180 / Math.PI);
-          boneOperations[3]["rotation"]["x"] = 90.0 + angleDegrees;
+          rotations.rightUpperArm.x = 90.0 + angleDegrees;
         }
 
         // smooth camera move
@@ -1559,7 +1563,7 @@ export async function preprocess(
           const angleRadians = Math.atan2(dy, dx);
 
           const angleDegrees = angleRadians * (180 / Math.PI);
-          boneOperations[2]["rotation"]["x"] = -90.0 - angleDegrees;
+          rotations.leftUpperArm.x = -90.0 - angleDegrees;
         }
 
         // front camera (natural view)
@@ -1590,9 +1594,6 @@ export async function preprocess(
         // const jsonPath = gsPath.replace(".ply", ".json");
         // let response = await fetch(jsonPath);
         // use default bone operations
-        let response = await fetch("./assets/default.json");
-        const params = await response.json();
-        boneOperations = params.boneOperations;
         GVRMUtils.resetPose(character, boneOperations);
         // TODO: refactor
         character.currentVrm.scene.updateMatrixWorld(true);
@@ -1876,7 +1877,7 @@ export async function preprocess(
         fileName,
         savePly,
         hints,
-        { exportOnly, onPoseDiagnostic, onStage, onGpuDiagnostic, poseModelType, poseInputHeight },
+        { exportOnly, onPoseDiagnostic, onStage, onGpuDiagnostic, poseModelType, poseInputHeight, poseConfigURL },
       );
       return promise1;
     }

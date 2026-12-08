@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>GVRM モバイル生成</title>
+  <base href="/">
   <style>
     * { box-sizing: border-box; }
     body {
@@ -15,7 +16,7 @@
     main { width: min(100%, 720px); margin: auto; }
     h1 { font-size: 1.5rem; }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-    button, .download {
+    button, select, .download, .page-link {
       display: inline-flex; align-items: center; min-height: 48px; padding: 0 12px;
       font: inherit; color: inherit; background: #242c3b; border: 1px solid #73819a;
       border-radius: 8px;
@@ -49,30 +50,42 @@
 <body>
   <main>
     <h1>PLY から GVRM を生成</h1>
+    <nav aria-label="ページ切替">
+      <a class="page-link" href="./mobile-viewer.html">アニメーションビューアへ</a>
+    </nav>
     <input type="file" id="file" accept=".ply" hidden>
     <p id="filename">PLY ファイル未選択</p>
     <div class="actions">
       <button id="choose" disabled>PLY を選ぶ</button>
+      <select id="mode" aria-label="生成モード" disabled>
+        <option value="cpu">CPU</option>
+        <option value="gpu">GPU（実験）</option>
+      </select>
       <button id="generate" disabled>CPU で生成</button>
       <button id="retry" hidden>CPU で再実行</button>
       <button id="reload" hidden>再読み込み</button>
       <a id="download" class="download" hidden>GVRM を保存</a>
     </div>
     <p id="status" role="status">生成ページを起動中…</p>
+    <p id="stage" hidden></p>
     <p>経過 <output id="elapsed">0:00</output> <span id="loaddisplay"></span></p>
     <div id="preview" aria-label="前処理プレビュー"></div>
     <img id="capturedImage" alt="" hidden>
     <canvas id="poseCanvas" hidden></canvas>
     <canvas id="poseCanvas2" hidden></canvas>
-    <details id="diagnostics">
+    <details id="diagnostics" open>
       <summary>処理ログ</summary>
       <pre id="log" tabindex="0" aria-label="処理ログ"></pre>
     </details>
-    <p><a href="./mobile-viewer.html">GVRM ビューアを開く</a></p>
+    <details id="previous-run" hidden>
+      <summary>前回の生成記録</summary>
+      <pre id="previous-log"></pre>
+    </details>
   </main>
   <script type="module">
     const byId = (id) => document.getElementById(id);
     const status = byId('status');
+    const stageDisplay = byId('stage');
     const diagnostics = byId('diagnostics');
     const logPanel = byId('log');
     const preview = byId('preview');
@@ -81,7 +94,8 @@
     const generate = byId('generate');
     const retry = byId('retry');
     const download = byId('download');
-    const experimentalGPU = new URLSearchParams(location.search).has('gpu');
+    const mode = byId('mode');
+    mode.value = new URLSearchParams(location.search).has('gpu') ? 'gpu' : 'cpu';
     const actions = {
       1: '頭から足先まで写っていて、背景と体が分かれている PLY を選んでね。',
       2: '顔が確認できる全身の PLY を選んでね。',
@@ -94,6 +108,20 @@
       9: 'ページを再読み込みしてね。繰り返す場合は、ほかのタブを閉じてから試してね。'
     };
 
+    const recordKey = 'gvrm.mobile.last-generation';
+    function saveRecord() {
+      try {
+        localStorage.setItem(recordKey, new Date().toLocaleString() + '\n' + logPanel.textContent);
+      } catch { /* Storage may be unavailable in this browser. */ }
+    }
+    try {
+      const previous = localStorage.getItem(recordKey);
+      if (previous) {
+        byId('previous-log').textContent = previous;
+        byId('previous-run').hidden = false;
+      }
+    } catch { /* The live log still works without storage. */ }
+
     function log(message) {
       logPanel.textContent = (logPanel.textContent + message + '\n').slice(-14000);
       logPanel.scrollTop = logPanel.scrollHeight;
@@ -105,7 +133,22 @@
       diagnostics.open = true;
     }
 
+    function describeWebGL(renderer) {
+      const gl = renderer.getContext();
+      const info = gl.getExtension('WEBGL_debug_renderer_info');
+      if (!info) return 'プレビュー WebGL · GPU 名はブラウザから取得できない';
+      const name = gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
+      return `プレビュー WebGL · ${name || 'GPU 名を取得できない'}`;
+    }
+
     async function start() {
+      const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      // This is a reuse threshold, not a limit on textures needed by a live inference.
+      const poseTextureThresholdMiB = 32;
+      if (appleMobile) {
+        tf.env().set('WEBGL_DELETE_TEXTURE_THRESHOLD', poseTextureThresholdMiB * 1024 ** 2);
+      }
       const [THREE, { preprocess }, { isSplatHiddenOnLoad }, { VRMUtils }] = await Promise.all([
         import('three'), import('./apps/preprocess/preprocess.js'),
         import('./gvrm-format/gvrm.js'), import('@pixiv/three-vrm')
@@ -130,7 +173,12 @@
 
       function syncButtons() {
         choose.disabled = Boolean(job) || lost;
+        mode.disabled = choose.disabled;
         generate.disabled = retry.disabled = !file || Boolean(job) || lost;
+      }
+
+      function updateModeLabel() {
+        generate.textContent = mode.value === 'gpu' ? '実験 GPU で生成' : 'CPU で生成';
       }
 
       function clearDownload() {
@@ -192,11 +240,38 @@
         clearDownload();
         retry.hidden = true;
         logPanel.textContent = '';
-        diagnostics.open = false;
         byId('loaddisplay').textContent = '';
         const mode = useGPU ? '実験 GPU' : 'CPU';
+        const poseModelType = new URLSearchParams(location.search).get('pose') === 'lite' ? 'lite' : 'full';
         status.textContent = `${mode} で生成中。ページを開いたまま待ってね。`;
         log(`${mode} · ${file.name}`);
+        log(`姿勢推定モデル · BlazePose ${poseModelType}`);
+        if (appleMobile) log(`TF.js テクスチャ解放しきい値 · ${poseTextureThresholdMiB} MiB`);
+        saveRecord();
+        log(describeWebGL(renderer));
+        const stages = {
+          prepare: ['PLY の前処理と姿勢推定', 'CPU で前処理・TensorFlow.js で姿勢推定'],
+          bones: ['スプラットを骨に割り当て', useGPU ? 'WebGL 2 · assignSplatsToBonesGL' : 'JavaScript · assignSplatsToBones'],
+          vertices: ['スプラットをメッシュ頂点に割り当て', useGPU ? 'WebGL 2 · assignSplatsToPointsGL' : 'JavaScript · assignSplatsToPoints'],
+          package: ['GVRM ファイルを組み立て', 'JavaScript · JSZip'],
+          packageInputs: ['保存用の VRM・PLY を読み込み中', 'GVRM'],
+          packageJson: ['割り当てデータを JSON に変換中', 'GVRM'],
+          packageZip: ['ZIP データを書き出し中', 'GVRM'],
+          packageBlob: ['保存用ファイルを作成中', 'GVRM'],
+          packageURL: ['保存用ファイル作成済み・URL を作成中', 'GVRM'],
+          packageCleanup: ['保存用 URL 作成済み・描画リソースを解放中', 'GVRM'],
+          quality: ['骨・頂点の割り当てを品質検査', 'JavaScript · 頂点 0 と透明化の比率']
+        };
+        function showStage(stage) {
+          const [label, implementation] = stages[stage];
+          stageDisplay.textContent = `${label} · ${implementation}`;
+          stageDisplay.hidden = false;
+          log(stageDisplay.textContent);
+          saveRecord();
+          if (stage === 'bones') {
+            log(`姿勢推定の TensorFlow.js バックエンド · ${globalThis.tf?.getBackend?.() ?? '取得不可'}`);
+          }
+        }
         window.addEventListener('beforeunload', warnBeforeUnload);
         void keepAwake(current);
         const started = performance.now();
@@ -225,10 +300,28 @@
           inputURL = URL.createObjectURL(file);
           const result = await preprocess('./assets/sotai.vrm', inputURL, scene, camera, renderer,
             null, useGPU, false, false, fileName, false, null,
-            { exportOnly: true, onPoseDiagnostic: log });
+            { exportOnly: true, poseModelType, poseInputHeight: appleMobile ? 360 : 720, onPoseDiagnostic(message) {
+              if (appleMobile && message.includes('estimatePoses') && tf.getBackend() === 'webgl') {
+                const { numBytesInGPUAllocated, numBytesInGPUFree } = tf.memory();
+                if (Number.isFinite(numBytesInGPUAllocated) && Number.isFinite(numBytesInGPUFree)) {
+                  const mib = bytes => (bytes / 1024 ** 2).toFixed(1);
+                  message += ` · TF.js 確保 ${mib(numBytesInGPUAllocated)} MiB（うち再利用待ち ${mib(numBytesInGPUFree)} MiB）`;
+                }
+              }
+              log(message);
+              saveRecord();
+            }, onStage: showStage, onGpuDiagnostic: log });
           gvrm = result.gvrm;
-          await result.promise2;
+          const outcome = await result.promise2;
           if (lost) return;
+          if (outcome?.diagnosticOnly) {
+            diagnostics.open = true;
+            status.textContent = '短縮診断が完了したよ。処理ログで比較結果を確認してね。';
+            log(status.textContent);
+            saveRecord();
+            return;
+          }
+          showStage('quality');
           quality(gvrm.gs);
 
           downloadURL = gvrm.url;
@@ -236,11 +329,14 @@
           download.download = fileName;
           download.hidden = false;
           status.textContent = '生成完了。GVRM を保存してね。';
+          log(status.textContent);
+          saveRecord();
         } catch (error) {
           if (!lost) {
             const message = error?.message ?? String(error);
             const id = Number(message.match(/\[ErrorID (\d+)\]/)?.[1] ?? 8);
             reportError(id, message.replace(/\s*\[ErrorID \d+\]/g, ''));
+            saveRecord();
             retry.hidden = !useGPU && id !== 7;
           }
         } finally {
@@ -248,6 +344,7 @@
           if (gvrm?.url && gvrm.url !== downloadURL) URL.revokeObjectURL(gvrm.url);
           byId('capturedImage').removeAttribute('src');
           clearInterval(timer);
+          stageDisplay.hidden = true;
           updateElapsed();
           window.removeEventListener('beforeunload', warnBeforeUnload);
           job = null;
@@ -271,6 +368,7 @@
         if (job?.lock) void job.lock.release().catch((error) => log(error.message));
         syncButtons();
         reportError(9, 'WebGL が停止した。');
+        if (job) saveRecord();
         byId('reload').hidden = false;
       });
 
@@ -292,9 +390,14 @@
         else reportError(8, '拡張子が .ply のファイルを選んでね。');
       };
       choose.onclick = () => input.click();
-      generate.textContent = experimentalGPU ? '実験 GPU で生成' : 'CPU で生成';
-      generate.onclick = () => void create(experimentalGPU);
-      retry.onclick = () => void create(false);
+      mode.onchange = updateModeLabel;
+      updateModeLabel();
+      generate.onclick = () => void create(mode.value === 'gpu');
+      retry.onclick = () => {
+        mode.value = 'cpu';
+        updateModeLabel();
+        void create(false);
+      };
       status.textContent = 'PLY ファイルを選んでね。';
       syncButtons();
     }

@@ -5,7 +5,9 @@
 import * as THREE from 'three';
 import * as GVRMUtils from '../../gvrm-format/utils.js';
 import {
-  initializeWebGL,
+  createAssignmentContext,
+  createAssignmentProgram,
+  releaseAssignmentContext,
   createSplatPositionTexture,
   threeTextureToWebGLTexture,
   createWebGLTexture
@@ -65,13 +67,8 @@ void main() {
     int splatIndex = uSplatOffset + int(vTexCoord.x * float(uBatchSize));
     
     // Calculate texture coordinates for accessing the splat position
-    float d2 = float(splatIndex) / 4096.0;
-    float texY = float(floor(d2)) / 1024.0;
-    float texX = fract(d2);
-    vec2 uv = vec2(texX, texY);
-    
-    // Get the normalized center position from the texture
-    vec4 normalizedCenter = texture(uSplatPositions, uv);
+    int width = textureSize(uSplatPositions, 0).x;
+    vec4 normalizedCenter = texelFetch(uSplatPositions, ivec2(splatIndex % width, splatIndex / width), 0);
     
     // Denormalize the position from 0-1 to -1-1 range
     vec3 position = denormalizePosition(normalizedCenter.xyz);
@@ -221,16 +218,17 @@ function prepareCapsuleVertexData(capsules) {
  * @param {Array} capsuleBoneIndex - Mapping from capsule index to bone index
  * @returns {Promise} Promise that resolves when the operation is complete
  */
-export async function assignSplatsToBonesGL(gs, capsules, capsuleBoneIndex) {
+export async function assignSplatsToBonesGL(gs, capsules, capsuleBoneIndex, onDiagnostic) {
   console.log("Starting assignSplatsToBonesGL - Step 5 (GL): Measuring distance to capsule vertices");
+  const gl = createAssignmentContext();
   
   try {
     // Initialize WebGL context and shader program
-    const { gl, program } = initializeWebGL(vertexShaderSource1, fragmentShaderSource1);
+    const program = createAssignmentProgram(gl, vertexShaderSource1, fragmentShaderSource1);
     console.log("WebGL2 context initialized");
     
     // Create THREE.js texture for splat positions
-    const threeTexture = createSplatPositionTexture(gs.centers0, gs.splatCount);
+    const threeTexture = createSplatPositionTexture(gs.centers0, gs.splatCount, gl.getParameter(gl.MAX_TEXTURE_SIZE));
     
     // Convert THREE.js texture to WebGL texture
     const splatPositionsTexture = threeTextureToWebGLTexture(gl, threeTexture);
@@ -335,6 +333,7 @@ export async function assignSplatsToBonesGL(gs, capsules, capsuleBoneIndex) {
     
     // Check framebuffer status
     const frameBufferStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    onDiagnostic?.(`骨の割り当て · framebuffer: 0x${frameBufferStatus.toString(16)}${frameBufferStatus === gl.FRAMEBUFFER_COMPLETE ? ' (COMPLETE)' : ''}`);
     if (frameBufferStatus !== gl.FRAMEBUFFER_COMPLETE) {
       throw new Error(`Cannot create framebuffer: status ${frameBufferStatus}`);
     }
@@ -456,7 +455,9 @@ export async function assignSplatsToBonesGL(gs, capsules, capsuleBoneIndex) {
     console.log("Completed assignSplatsToBonesGL - Step 5 (GL)");
   } catch (error) {
     console.error("Error in assignSplatsToBonesGL:", error);
-    throw error; // Re-throw to allow calling code to handle the error
+    throw error;
+  } finally {
+    releaseAssignmentContext(gl);
   }
 }
 
@@ -491,7 +492,6 @@ uniform mat4 uSplatMatrixWorld;         // Matrix to transform splat position to
 uniform int uSplatOffset;             // Current batch offset
 uniform int uBatchSize;               // Current batch size
 uniform int uMaxVerticesPerBone;      // Maximum vertices per bone
-uniform int uVertexCount;             // Total number of mesh vertices
 
 // Input texture coordinates
 in vec2 vTexCoord;
@@ -507,19 +507,16 @@ float getVertexIndex(int boneIndex, int vertexOffset) {
 
 // 頂点インデックスに対応するスキニング済み頂点の座標を取得する関数
 vec3 getSkinnedVertexPosition(int vertexIndex) {
-    float texX = (float(vertexIndex) + 0.5) / float(uVertexCount);
-    vec4 normalizedPos = texture(uSkinnedVertices, vec2(texX, 0.5));
+    int width = textureSize(uSkinnedVertices, 0).x;
+    ivec2 texel = ivec2(vertexIndex % width, vertexIndex / width);
+    vec4 normalizedPos = texelFetch(uSkinnedVertices, texel, 0);
     return normalizedPos.xyz * 2.0 - 1.0; // 0-1から-1〜1に変換
 }
 
 // スプラットの位置を取得する関数
 vec3 getSplatPosition(int splatIndex) {
-    float d2 = float(splatIndex) / 4096.0;
-    float texY = float(floor(d2)) / 1024.0;
-    float texX = fract(d2);
-    vec2 uv = vec2(texX, texY);
-
-    vec4 normalizedCenter = texture(uSplatPositions, uv);
+    int width = textureSize(uSplatPositions, 0).x;
+    vec4 normalizedCenter = texelFetch(uSplatPositions, ivec2(splatIndex % width, splatIndex / width), 0);
     vec3 position = normalizedCenter.xyz * 2.0 - 1.0;    
     vec4 transformedPosition = uSplatMatrixWorld * vec4(position, 1.0);
     return transformedPosition.xyz / transformedPosition.w;
@@ -530,11 +527,9 @@ void main() {
     int splatIndex = uSplatOffset + int(vTexCoord.x * float(uBatchSize));
     
     // Get the bone index from the texture
-    float d2 = float(splatIndex) / 4096.0;
-    float texY = float(floor(d2)) / 1024.0;
-    float texX = fract(d2);
-    vec2 boneIndexUV = vec2(texX, texY);
-    int boneIndex = int(texture(uSplatBoneIndices, boneIndexUV).r * 255.0 + 0.5);
+    int width = textureSize(uSplatBoneIndices, 0).x;
+    ivec2 texel = ivec2(splatIndex % width, splatIndex / width);
+    int boneIndex = int(texelFetch(uSplatBoneIndices, texel, 0).r * 255.0 + 0.5);
     
     // Get the vertex info for this bone
     float boneTexX = (float(boneIndex) + 0.5) / 256.0;
@@ -580,7 +575,7 @@ void main() {
  * @param {Object} gs - Gaussian Splats object
  * @returns {Promise<Array>} Promise that resolves to an array of vertex indices
  */
-export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBoneIndex, fast = false) {
+export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBoneIndex, fast = false, onDiagnostic) {
   const skinnedMesh = character.currentVrm.scene.children[character.skinnedMeshIndex];
   gs.splatVertexIndices = [];
 
@@ -659,14 +654,16 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
 
 
   console.log("Starting assignSplatsToPointsGL - Finding closest vertices for splats on GPU");
+  const gl = createAssignmentContext();
   
   try {
     // Initialize WebGL context and shader program
-    const { gl, program } = initializeWebGL(vertexShaderSource2, fragmentShaderSource2);
+    const program = createAssignmentProgram(gl, vertexShaderSource2, fragmentShaderSource2);
     console.log("WebGL2 context initialized for points assignment");
     
     // Check for float texture support and enable if necessary
     const ext = gl.getExtension('EXT_color_buffer_float');
+    onDiagnostic?.(`頂点の割り当て · EXT_color_buffer_float: ${ext ? 'あり' : 'なし'}`);
     if (!ext) {
       console.warn('EXT_color_buffer_float not supported, falling back to RGBA8');
     }
@@ -709,7 +706,14 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
     
     const vertexCount = position.count;
     
-    const skinnedVerticesData = new Float32Array(vertexCount * 4);
+    const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    const vertexWidth = Math.min(vertexCount, maxTextureSize);
+    const vertexHeight = Math.ceil(vertexCount / vertexWidth);
+    if (!vertexWidth || vertexHeight > maxTextureSize) {
+      throw new Error(`頂点数 ${vertexCount} をテクスチャに格納できない（上限 ${maxTextureSize} × ${maxTextureSize}）`);
+    }
+    onDiagnostic?.(`頂点座標テクスチャ ${vertexWidth} × ${vertexHeight} · 割り当て用 WebGL の上限 ${maxTextureSize}`);
+    const skinnedVerticesData = new Float32Array(vertexWidth * vertexHeight * 4);
     
     // 各頂点をスキニングして正規化した座標を保存
     for (let i = 0; i < vertexCount; i++) {
@@ -730,24 +734,23 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
 
     const boneVertexInfoTexture = createWebGLTexture(gl, boneVertexInfoData, maxBones, 1, true);
     const boneVerticesTexture = createWebGLTexture(gl, boneVerticesData, maxVerticesPerBone, maxBones, true);
-    const skinnedVerticesTexture = createWebGLTexture(gl, skinnedVerticesData, vertexCount, 1, true);
-    const threeTexture = createSplatPositionTexture(gs.centers0, gs.splatCount);
+    const skinnedVerticesTexture = createWebGLTexture(gl, skinnedVerticesData, vertexWidth, vertexHeight, true);
+    const threeTexture = createSplatPositionTexture(gs.centers0, gs.splatCount, gl.getParameter(gl.MAX_TEXTURE_SIZE));
     const splatPositionsTexture = threeTextureToWebGLTexture(gl, threeTexture);
 
     // Create texture for splat bone indices - using same format as assignSplatsToBonesGL
-    const width = 4096;
-    const height = 1024;  // Math.ceil(gs.splatCount / width);
+    const { width, height } = threeTexture.image;
     const paddedSplatCount = width * height;
     
-    const splatBoneIndicesData = new Float32Array(paddedSplatCount * 4);
+    const splatBoneIndicesData = new Uint8Array(paddedSplatCount * 4);
     for (let i = 0; i < gs.splatCount; i++) {
       const boneIndex = gs.splatBoneIndices[i];
-      splatBoneIndicesData[i * 4 + 0] = boneIndex / 255.0; // Normalize to 0-1
+      splatBoneIndicesData[i * 4 + 0] = boneIndex; // RGBA8 samples are normalized by WebGL
       splatBoneIndicesData[i * 4 + 1] = 0;
       splatBoneIndicesData[i * 4 + 2] = 0;
-      splatBoneIndicesData[i * 4 + 3] = 1;
+      splatBoneIndicesData[i * 4 + 3] = 255;
     }
-    const splatBoneIndicesTexture = createWebGLTexture(gl, splatBoneIndicesData, width, height, true);
+    const splatBoneIndicesTexture = createWebGLTexture(gl, splatBoneIndicesData, width, height, false);
     console.log("Splat bone indices texture created");
 
     // Max batch size
@@ -780,6 +783,7 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
     
     // Check framebuffer status
     const frameBufferStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    onDiagnostic?.(`頂点の割り当て · RGBA32F framebuffer: 0x${frameBufferStatus.toString(16)}${frameBufferStatus === gl.FRAMEBUFFER_COMPLETE ? ' (COMPLETE)' : ''}`);
     if (frameBufferStatus !== gl.FRAMEBUFFER_COMPLETE) {
       console.error('Framebuffer status:', frameBufferStatus);
     }
@@ -824,7 +828,6 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
       gl.uniform1i(gl.getUniformLocation(program, 'uSplatOffset'), offset);
       gl.uniform1i(gl.getUniformLocation(program, 'uBatchSize'), currentBatchSize);
       gl.uniform1i(gl.getUniformLocation(program, 'uMaxVerticesPerBone'), maxVerticesPerBone);
-      gl.uniform1i(gl.getUniformLocation(program, 'uVertexCount'), vertexCount); // 頂点数
 
       const matrixLocation = gl.getUniformLocation(program, 'uSplatMatrixWorld');
       gl.uniformMatrix4fv(matrixLocation, false, gs.viewer.splatMesh.scenes[0].matrixWorld.elements);
@@ -899,5 +902,7 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
   } catch (error) {
     console.error("Error in assignSplatsToPointsGL:", error);
     throw error;
+  } finally {
+    releaseAssignmentContext(gl);
   }
 }

@@ -15,14 +15,21 @@
     }
     #viewport { position: relative; min-width: 0; overflow: hidden; }
     canvas { display: block; width: 100%; height: 100%; touch-action: none; }
-    #status { position: absolute; inset: 8px 10px auto; margin: 0; pointer-events: none; }
-    #reload { position: absolute; top: 64px; left: 10px; }
+    .overlay { position: absolute; inset: 8px 10px auto; pointer-events: none; }
+    #status { margin: 0 0 4px; overflow-wrap: anywhere; }
+    #fps {
+      display: inline-block; padding: 2px 8px; border-radius: 6px; background: #10131a;
+      font-variant-numeric: tabular-nums;
+    }
+    #reload { display: block; margin-top: 6px; pointer-events: auto; }
+    #reload[hidden] { display: none; }
     section { max-height: 55dvh; overflow: auto; padding: 8px 10px; }
     .controls { display: flex; gap: 6px; flex-wrap: wrap; }
-    button, select {
+    button, select, .page-link {
       min-height: 48px; font: inherit; color: inherit; background: #242c3b;
       border: 1px solid #73819a; border-radius: 8px; padding: 0 10px;
     }
+    .page-link { display: inline-flex; align-items: center; }
     button:disabled, select:disabled { opacity: .5; }
     pre { max-height: 100px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
   </style>
@@ -42,14 +49,18 @@
 </head>
 <body>
   <main id="viewport" aria-label="3D ビュー">
-    <p id="status" role="status">ビューアを起動中…</p>
-    <button id="reload" hidden>再読み込み</button>
+    <div class="overlay">
+      <p id="status" role="status">ビューアを起動中…</p>
+      <span id="fps">FPS —</span>
+      <button id="reload" hidden>再読み込み</button>
+    </div>
   </main>
   <section aria-label="ビューア操作">
     <div class="controls">
-      <input id="avatar-file" type="file" accept=".gvrm" hidden>
+      <a class="page-link" href="./mobile-create.html">GVRM 生成ページへ</a>
+      <input id="avatar-file" type="file" hidden>
       <input id="motion-file" type="file" accept=".fbx" hidden>
-      <button id="open-avatar" disabled>GVRM を開く</button>
+      <button id="open-avatar" disabled>GVRM / ZIP を開く</button>
       <button id="open-motion" disabled>FBX を開く</button>
       <button id="playback" disabled>一時停止</button>
       <select id="motion" aria-label="内蔵アニメーション" disabled></select>
@@ -69,6 +80,7 @@
     const byId = (id) => document.getElementById(id);
     const viewport = byId('viewport');
     const status = byId('status');
+    const fpsDisplay = byId('fps');
     const motion = byId('motion');
     const playback = byId('playback');
     const debug = byId('debug');
@@ -138,6 +150,8 @@
       let previousFrame;
       let frameTimes = [];
       let slowWindows = 0;
+      let fpsWindowStart;
+      let fpsFrameCount = 0;
 
       function updateButtons() {
         openAvatar.disabled = busy || lost;
@@ -146,16 +160,34 @@
         playback.disabled = busy || lost || !gvrm?.character.action;
       }
 
-      function resetFrameStats() {
+      function resetFrameStats(clearDisplay = true) {
         previousFrame = undefined;
         frameTimes = [];
         slowWindows = 0;
+        fpsWindowStart = undefined;
+        fpsFrameCount = 0;
+        if (clearDisplay) fpsDisplay.textContent = 'FPS —';
+      }
+
+      function updateFPS(time) {
+        if (fpsWindowStart === undefined) {
+          fpsWindowStart = time;
+          return;
+        }
+        fpsFrameCount++;
+        const elapsed = time - fpsWindowStart;
+        if (elapsed < 1000) return;
+        const fps = 1000 * fpsFrameCount / elapsed;
+        fpsDisplay.textContent = `FPS ${fps.toFixed(1)}`;
+        fpsWindowStart = time;
+        fpsFrameCount = 0;
       }
 
       renderer.domElement.addEventListener('webglcontextlost', (event) => {
         event.preventDefault();
         lost = true;
         renderer.setAnimationLoop(null);
+        resetFrameStats();
         updateButtons();
         report('WebGL が停止した。ページを再読み込みしてね。');
         byId('reload').hidden = false;
@@ -183,6 +215,7 @@
 
       async function loadMotion(url, name) {
         if (!gvrm || lost) return;
+        report(`FBX を読み込み中 · ${name}`);
         await gvrm.changeFBX(url);
         if (lost) return;
         gvrm.character.clock.getDelta();
@@ -203,15 +236,16 @@
         });
       }
 
-      function connectFile(inputId, button, extension, load) {
+      function connectFile(inputId, button, extensions, load) {
         const input = byId(inputId);
         button.onclick = () => input.click();
         input.onchange = async () => {
           const file = input.files[0];
           input.value = '';
           if (!file || lost) return;
-          if (!file.name.toLowerCase().endsWith(extension)) {
-            report(`${extension} ファイルを選んでね。`);
+          const name = file.name.toLowerCase();
+          if (!extensions.some(extension => name.endsWith(extension))) {
+            report(`${extensions.join(' または ')} ファイルを選んでね。`);
             return;
           }
           const url = URL.createObjectURL(file);
@@ -223,8 +257,8 @@
         };
       }
 
-      connectFile('avatar-file', openAvatar, '.gvrm', loadAvatar);
-      connectFile('motion-file', openMotion, '.fbx', (url, name) => run(() => loadMotion(url, name)));
+      connectFile('avatar-file', openAvatar, ['.gvrm', '.zip'], loadAvatar);
+      connectFile('motion-file', openMotion, ['.fbx'], (url, name) => run(() => loadMotion(url, name)));
       changeMotion.onclick = () => run(() => loadMotion(
         `./assets/${encodeURIComponent(motion.value)}.fbx`, motion.value
       ));
@@ -237,6 +271,7 @@
       renderer.setAnimationLoop((time) => {
         if (document.hidden || lost) return;
         if (!busy && gvrm) {
+          updateFPS(time);
           if (previousFrame !== undefined) frameTimes.push(time - previousFrame);
           previousFrame = time;
           if (frameTimes.length === 90) {
@@ -250,7 +285,7 @@
               dpr = dpr > 1.25 ? 1.25 : 1;
               log(`DPR → ${dpr}`);
               resize();
-              resetFrameStats();
+              resetFrameStats(false);
             }
           }
           gvrm.update();
@@ -259,7 +294,7 @@
         renderer.render(scene, camera);
       });
 
-      report('GVRM ファイルを選んでね。');
+      report('GVRM または ZIP ファイルを選んでね。');
       updateButtons();
       const sample = params.get('gvrm');
       if (/^sample[1-9]$/.test(sample)) loadAvatar(`./assets/${sample}.gvrm`, `${sample}.gvrm`);

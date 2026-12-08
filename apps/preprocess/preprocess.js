@@ -1,23 +1,30 @@
 // Copyright (c) 2025 naruya
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
+import * as THREE from "three";
+import { GVRM } from "../../gvrm-format/gvrm.js";
+import { PLYParser } from "../../gvrm-format/ply.js";
+import * as GVRMUtils from "../../gvrm-format/utils.js";
+import { PoseDetector } from "./pose.js";
+import { DropInViewer } from "gaussian-splats-3d";
+import {
+  assignSplatsToBonesGL,
+  assignSplatsToPointsGL,
+} from "./preprocess_gl.js";
+import { finalCheck } from "./check.js";
 
-import * as THREE from 'three';
-import { GVRM } from '../../gvrm-format/gvrm.js';
-import { PLYParser } from '../../gvrm-format/ply.js';
-import * as GVRMUtils from '../../gvrm-format/utils.js';
-import { PoseDetector } from './pose.js';
-import { DropInViewer } from 'gaussian-splats-3d';
-import { assignSplatsToBonesGL, assignSplatsToPointsGL } from './preprocess_gl.js';
-import { finalCheck } from './check.js';
-
-
-async function assignSplatsToBones(gs, capsules, capsuleBoneIndex, fast = false) {
+async function assignSplatsToBones(
+  gs,
+  capsules,
+  capsuleBoneIndex,
+  fast = false,
+) {
   gs.splatBoneIndices = [];
   let bestCi = 0;
 
   for (let i = 0; i < gs.splatCount; i++) {
-    if (fast && i % 10 !== 0) {  // CHANGED
+    if (fast && i % 10 !== 0) {
+      // CHANGED
       bestCi = bestCi;
       gs.splatBoneIndices.push(capsuleBoneIndex[bestCi]);
       gs.colors[i * 4 + 0] = GVRMUtils.colors[bestCi][0];
@@ -25,7 +32,11 @@ async function assignSplatsToBones(gs, capsules, capsuleBoneIndex, fast = false)
       gs.colors[i * 4 + 2] = GVRMUtils.colors[bestCi][2];
       continue;
     }
-    let targetPoint = new THREE.Vector3(gs.centers0[i * 3 + 0], gs.centers0[i * 3 + 1], gs.centers0[i * 3 + 2]);
+    let targetPoint = new THREE.Vector3(
+      gs.centers0[i * 3 + 0],
+      gs.centers0[i * 3 + 1],
+      gs.centers0[i * 3 + 2],
+    );
     targetPoint.applyMatrix4(gs.viewer.splatMesh.scenes[0].matrixWorld);
 
     let minDistance = Infinity;
@@ -34,15 +45,24 @@ async function assignSplatsToBones(gs, capsules, capsuleBoneIndex, fast = false)
     for (let ci = 0; ci < capsules.children.length; ci++) {
       const capsule = capsules.children[ci];
       const geometry = capsule.geometry;
-      const position = geometry.getAttribute('position');
+      const position = geometry.getAttribute("position");
       const index = geometry.index;
 
       const triangle = new THREE.Triangle();
 
       for (let ii = 0; ii < index.count; ii += 3) {
-        let a = new THREE.Vector3().fromBufferAttribute(position, index.getX(ii));
-        let b = new THREE.Vector3().fromBufferAttribute(position, index.getX(ii + 1));
-        let c = new THREE.Vector3().fromBufferAttribute(position, index.getX(ii + 2));
+        let a = new THREE.Vector3().fromBufferAttribute(
+          position,
+          index.getX(ii),
+        );
+        let b = new THREE.Vector3().fromBufferAttribute(
+          position,
+          index.getX(ii + 1),
+        );
+        let c = new THREE.Vector3().fromBufferAttribute(
+          position,
+          index.getX(ii + 2),
+        );
 
         a.applyMatrix4(capsule.matrixWorld);
         b.applyMatrix4(capsule.matrixWorld);
@@ -70,27 +90,35 @@ async function assignSplatsToBones(gs, capsules, capsuleBoneIndex, fast = false)
 
     if (i % 100 == 0) {
       let progress = (i / gs.splatCount) * 100;
-      document.getElementById('loaddisplay').innerHTML = progress.toFixed(1) + '% (1/3)';
+      document.getElementById("loaddisplay").innerHTML =
+        progress.toFixed(1) + "% (1/3)";
       // allowing the browser to render asynchronously
       // don't call this for every splat
       gs.splatMesh.updateDataTexturesFromBaseData(0, gs.splatCount - 1);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
 
   gs.splatMesh.updateDataTexturesFromBaseData(0, gs.splatCount - 1);
-  document.getElementById('loaddisplay').innerHTML = (100).toFixed(1) + '% (1/3)';
+  document.getElementById("loaddisplay").innerHTML =
+    (100).toFixed(1) + "% (1/3)";
 }
 
-
-async function assignSplatsToPoints(character, gs, capsules, capsuleBoneIndex, fast = false) {
-  const skinnedMesh = character.currentVrm.scene.children[character.skinnedMeshIndex];
+async function assignSplatsToPoints(
+  character,
+  gs,
+  capsules,
+  capsuleBoneIndex,
+  fast = false,
+) {
+  const skinnedMesh =
+    character.currentVrm.scene.children[character.skinnedMeshIndex];
   gs.splatVertexIndices = [];
 
-  const position = skinnedMesh.geometry.getAttribute('position');
+  const position = skinnedMesh.geometry.getAttribute("position");
   const boneVertexIndices = {};
 
-  Object.values(capsuleBoneIndex).forEach(value => {
+  Object.values(capsuleBoneIndex).forEach((value) => {
     boneVertexIndices[value] = [];
   });
 
@@ -108,16 +136,25 @@ async function assignSplatsToPoints(character, gs, capsules, capsuleBoneIndex, f
     for (let ci = 0; ci < capsules.children.length; ci++) {
       const capsule = capsules.children[ci];
       const capsuleGeometry = capsule.geometry;
-      const capsulePosition = capsuleGeometry.getAttribute('position');
+      const capsulePosition = capsuleGeometry.getAttribute("position");
       const index = capsuleGeometry.index;
 
       const triangle = new THREE.Triangle();
 
       // For each triangle in the capsule, find the vertex of the VRM mesh that is closest to that triangle
       for (let ii = 0; ii < index.count; ii += 3) {
-        let a = new THREE.Vector3().fromBufferAttribute(capsulePosition, index.getX(ii));
-        let b = new THREE.Vector3().fromBufferAttribute(capsulePosition, index.getX(ii + 1));
-        let c = new THREE.Vector3().fromBufferAttribute(capsulePosition, index.getX(ii + 2));
+        let a = new THREE.Vector3().fromBufferAttribute(
+          capsulePosition,
+          index.getX(ii),
+        );
+        let b = new THREE.Vector3().fromBufferAttribute(
+          capsulePosition,
+          index.getX(ii + 1),
+        );
+        let c = new THREE.Vector3().fromBufferAttribute(
+          capsulePosition,
+          index.getX(ii + 2),
+        );
 
         a.applyMatrix4(capsule.matrixWorld);
         b.applyMatrix4(capsule.matrixWorld);
@@ -141,13 +178,15 @@ async function assignSplatsToPoints(character, gs, capsules, capsuleBoneIndex, f
 
     if (i % 100 == 0) {
       let progress = (i / position.count) * 100;
-      document.getElementById('loaddisplay').innerHTML = progress.toFixed(1) + '% (2/3)';
+      document.getElementById("loaddisplay").innerHTML =
+        progress.toFixed(1) + "% (2/3)";
       gs.splatMesh.updateDataTexturesFromBaseData(0, gs.splatCount - 1);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
 
-  document.getElementById('loaddisplay').innerHTML = (100).toFixed(1) + '% (2/3)';
+  document.getElementById("loaddisplay").innerHTML =
+    (100).toFixed(1) + "% (2/3)";
 
   // Object.entries(boneVertexIndices).forEach(([boneIndex, vertices]) => {
   //   console.log(`Bone ${boneIndex} vertices: first=${vertices[0]}, last=${vertices[vertices.length-1]}, count=${vertices.length}`);
@@ -155,7 +194,11 @@ async function assignSplatsToPoints(character, gs, capsules, capsuleBoneIndex, f
 
   // 各 splat について、それが所属している bone を取得し、その bone にアサインされた vertices の中から一番近いものを探す。
   for (let i = 0; i < gs.splatCount; i++) {
-    let targetPoint = new THREE.Vector3(gs.centers0[i * 3 + 0], gs.centers0[i * 3 + 1], gs.centers0[i * 3 + 2]);
+    let targetPoint = new THREE.Vector3(
+      gs.centers0[i * 3 + 0],
+      gs.centers0[i * 3 + 1],
+      gs.centers0[i * 3 + 2],
+    );
     targetPoint.applyMatrix4(gs.viewer.splatMesh.scenes[0].matrixWorld);
 
     let minDistance = Infinity;
@@ -166,9 +209,13 @@ async function assignSplatsToPoints(character, gs, capsules, capsuleBoneIndex, f
 
     // fast なら3, not fast なら1
     let skip = fast ? 3 : 1;
-    for (let vi = 0; vi < vertexIndices.length; vi += skip) {  // CHANGED
+    for (let vi = 0; vi < vertexIndices.length; vi += skip) {
+      // CHANGED
       const vertexIndex = vertexIndices[vi];
-      const vertex = new THREE.Vector3().fromBufferAttribute(position, vertexIndex);
+      const vertex = new THREE.Vector3().fromBufferAttribute(
+        position,
+        vertexIndex,
+      );
       const skinnedVertex = skinnedMesh.applyBoneTransform(vertexIndex, vertex);
       skinnedVertex.applyMatrix4(character.currentVrm.scene.matrixWorld);
 
@@ -181,7 +228,6 @@ async function assignSplatsToPoints(character, gs, capsules, capsuleBoneIndex, f
     }
     gs.splatVertexIndices.push(vertexIndices[bestVi]);
 
-
     // // GL版と比較するためのログ出力
     // const batchSize = 1024; // GL版と同じバッチサイズを使用
     // if (i % batchSize < 10) {
@@ -190,12 +236,12 @@ async function assignSplatsToPoints(character, gs, capsules, capsuleBoneIndex, f
     //   console.log(`[CPU] Splat ${i}: vertexIndex=${vertexIndices[bestVi]}, boneIndex=${boneIndex}, firstVertexIndex=${firstVertexIndex}, lastVertexIndex=${lastVertexIndex}`);
     // }
 
-
     if (i % 100 == 0) {
       let progress = (i / gs.splatCount) * 100;
-      document.getElementById('loaddisplay').innerHTML = progress.toFixed(1) + '% (3/3)';
+      document.getElementById("loaddisplay").innerHTML =
+        progress.toFixed(1) + "% (3/3)";
       gs.splatMesh.updateDataTexturesFromBaseData(0, gs.splatCount - 1);
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
 
@@ -205,32 +251,58 @@ async function assignSplatsToPoints(character, gs, capsules, capsuleBoneIndex, f
     let vertex = new THREE.Vector3().fromBufferAttribute(position, vertexIndex);
     vertex = skinnedMesh.applyBoneTransform(vertexIndex, vertex);
 
-    let center0 = new THREE.Vector3(gs.centers0[i * 3 + 0], gs.centers0[i * 3 + 1], gs.centers0[i * 3 + 2]);
+    let center0 = new THREE.Vector3(
+      gs.centers0[i * 3 + 0],
+      gs.centers0[i * 3 + 1],
+      gs.centers0[i * 3 + 2],
+    );
     center0.applyMatrix4(gs.viewer.splatMesh.scenes[0].matrixWorld);
-    center0.applyMatrix4(gs.matrixWorld);  // TODO: 要らない気がする
-    center0.applyMatrix4(new THREE.Matrix4().copy(character.currentVrm.scene.matrixWorld).invert());
+    center0.applyMatrix4(gs.matrixWorld); // TODO: 要らない気がする
+    center0.applyMatrix4(
+      new THREE.Matrix4().copy(character.currentVrm.scene.matrixWorld).invert(),
+    );
 
     let relativePos = new THREE.Vector3().subVectors(center0, vertex);
     gs.splatRelativePoses.push(relativePos.x, relativePos.y, relativePos.z);
   }
 
-  document.getElementById('loaddisplay').innerHTML = (100).toFixed(1) + '% (3/3)';
+  document.getElementById("loaddisplay").innerHTML =
+    (100).toFixed(1) + "% (3/3)";
 }
 
-
-async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, camera = null, renderer = null, circle = null, circleHead = null, distXZ = 1.0, distY = 2.0, distBG = 15.0) {  // PARAM
-  const task0 = loadingSpinner.addTask('Loading...');
+async function cleanSplats(
+  gsPath,
+  loadingSpinner,
+  hints = null,
+  scene = null,
+  camera = null,
+  renderer = null,
+  circle = null,
+  circleHead = null,
+  distXZ = 1.0,
+  distY = 2.0,
+  distBG = 15.0,
+) {
+  // PARAM
+  const task0 = loadingSpinner?.addTask("Loading...");
 
   const parser = new PLYParser();
-  const plyData = await parser.parsePLY(gsPath, true);
+  const plyData = await parser.parsePLY(gsPath, true, true);
 
-  loadingSpinner.removeTask(task0);
-  const task1 = loadingSpinner.addTask('Cleaning splats...');
+  loadingSpinner?.removeTask(task0);
+  const task1 = loadingSpinner?.addTask("Cleaning splats...");
 
   const axesHelper = new THREE.AxesHelper(1);
   scene.add(axesHelper);
 
-  async function calculateHeights(vertices, heights = null, centroid = null, distXZ, thresh = 1.0, phase = 1) {
+  async function calculateHeights(
+    vertices,
+    heights = null,
+    centroid = null,
+    distXZ,
+    thresh = 1.0,
+    phase = 1,
+  ) {
     if (!heights) heights = { min: 0.0, max: 0.0 };
     if (!centroid) centroid = { x: 0, z: 0 };
 
@@ -240,17 +312,21 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
     circle = getSearchAreaCircle(centroid, distXZ, heights.min);
     scene.add(circle);
     renderer.render(scene, camera);
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 10));
 
     const N = 5;
 
-    let radiusFilteredVertices = vertices.filter((vertex, i) =>
-      Math.abs(vertex.y) < distY &&
-      Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2) < distXZ * thresh
+    let radiusFilteredVertices = vertices.filter(
+      (vertex, i) =>
+        Math.abs(vertex.y) < distY &&
+        Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2) <
+          distXZ * thresh,
     );
 
     // NOTE: gs rotation
-    const yCoords = radiusFilteredVertices.map(vertex => Math.round(-vertex.y * 100));
+    const yCoords = radiusFilteredVertices.map((vertex) =>
+      Math.round(-vertex.y * 100),
+    );
     const minY = yCoords.reduce((min, y) => Math.min(min, y), yCoords[0]) - N;
     const maxY = yCoords.reduce((max, y) => Math.max(max, y), yCoords[0]) + N;
 
@@ -259,7 +335,7 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
       frequencyMap.set(y, 0);
     }
 
-    radiusFilteredVertices.forEach(vertex => {
+    radiusFilteredVertices.forEach((vertex) => {
       const binKey = Math.round(-vertex.y * 100);
       frequencyMap.set(binKey, frequencyMap.get(binKey) + 1);
     });
@@ -267,8 +343,9 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
     let floorY = minY + N;
     let maxDifference = -Infinity;
 
-    const sortedYCoords = Array.from(frequencyMap.entries())
-      .sort(([y1], [y2]) => y1 - y2);
+    const sortedYCoords = Array.from(frequencyMap.entries()).sort(
+      ([y1], [y2]) => y1 - y2,
+    );
 
     // 各位置について上側N個と下側N個のビンの点の数の差を計算
     for (let i = N; i < sortedYCoords.length - N + 1; i++) {
@@ -305,19 +382,26 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
     let emptySpaceY = maxY - N;
 
     for (const [y, frequency] of sortedYCoords) {
-      if (y / 100 > floorY / 100 + 0.3 && frequency < radiusFilteredVertices.length * 0.00025) {  // PARAM
+      if (
+        y / 100 > floorY / 100 + 0.3 &&
+        frequency < radiusFilteredVertices.length * 0.00025
+      ) {
+        // PARAM
         emptySpaceY = y;
         break;
       }
     }
 
-    heights = { min: floorY /= 100, max: emptySpaceY /= 100 };
+    heights = { min: (floorY /= 100), max: (emptySpaceY /= 100) };
 
     // validation
     const ymin = (heights.max - heights.min) * 0.05 + heights.min;
-    const testFilteredVertices = vertices.filter((vertex, i) =>
-      Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2) < distXZ &&
-      ymin < -vertex.y && -vertex.y < heights.max
+    const testFilteredVertices = vertices.filter(
+      (vertex, i) =>
+        Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2) <
+          distXZ &&
+        ymin < -vertex.y &&
+        -vertex.y < heights.max,
     );
 
     // 高さの差が十分あるかチェック
@@ -325,32 +409,58 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
 
     // 外周部の点群をチェック
     const outerRingWidth = 0.02; // 外周2cm
-    const outerRingVertices = testFilteredVertices.filter(vertex => {
-      const distance = Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2);
-      return distance > (distXZ - outerRingWidth) && distance <= distXZ;
+    const outerRingVertices = testFilteredVertices.filter((vertex) => {
+      const distance = Math.sqrt(
+        (vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2,
+      );
+      return distance > distXZ - outerRingWidth && distance <= distXZ;
     });
-    const outerRingRatio = outerRingVertices.length / testFilteredVertices.length;
+    const outerRingRatio =
+      outerRingVertices.length / testFilteredVertices.length;
 
-    console.log(`calculateHeights ${phase}:`,
-      "min:", heights.min.toFixed(2),
-      "max:", heights.max.toFixed(2),
-      "centroid:", centroid,
-      "number of splats:", testFilteredVertices.length,  // TODO: check thresh
-      "height difference:", heightDifference.toFixed(2),
-      "number of outer ring splats:", outerRingVertices.length);
+    console.log(
+      `calculateHeights ${phase}:`,
+      "min:",
+      heights.min.toFixed(2),
+      "max:",
+      heights.max.toFixed(2),
+      "centroid:",
+      centroid,
+      "number of splats:",
+      testFilteredVertices.length, // TODO: check thresh
+      "height difference:",
+      heightDifference.toFixed(2),
+      "number of outer ring splats:",
+      outerRingVertices.length,
+    );
 
-    if (testFilteredVertices.length < 10000 ||
-      heightDifference <= 0.3 ||  // PARAM (default: 0.5)
-      (outerRingVertices.length > 10 && outerRingRatio > 0.00025)) {
+    if (
+      testFilteredVertices.length < 10000 ||
+      heightDifference <= 0.3 || // PARAM (default: 0.5)
+      (outerRingVertices.length > 10 && outerRingRatio > 0.00025)
+    ) {
       if (distXZ < 3.0) {
         distXZ += 0.1;
-        console.log(`calculateHeights: adjusting search area. points: ${testFilteredVertices.length}, ` +
-          `height diff: ${heightDifference.toFixed(2)}, outer ratio: ${outerRingRatio.toFixed(4)}. ` +
-          `increasing distXZ to ${distXZ.toFixed(2)}`);
-        return await calculateHeights(vertices, heights, centroid, distXZ, thresh, phase);
+        console.log(
+          `calculateHeights: adjusting search area. points: ${testFilteredVertices.length}, ` +
+            `height diff: ${heightDifference.toFixed(2)}, outer ratio: ${outerRingRatio.toFixed(4)}. ` +
+            `increasing distXZ to ${distXZ.toFixed(2)}`,
+        );
+        return await calculateHeights(
+          vertices,
+          heights,
+          centroid,
+          distXZ,
+          thresh,
+          phase,
+        );
       } else {
-        console.error(`calculateHeights: could not find target. distXZ: ${distXZ.toFixed(2)} [ErrorID 6]`);
-        throw new Error(`calculateHeights: could not find target. distXZ: ${distXZ.toFixed(2)} [ErrorID 6]`);
+        console.error(
+          `calculateHeights: could not find target. distXZ: ${distXZ.toFixed(2)} [ErrorID 6]`,
+        );
+        throw new Error(
+          `calculateHeights: could not find target. distXZ: ${distXZ.toFixed(2)} [ErrorID 6]`,
+        );
       }
     }
 
@@ -361,11 +471,14 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
     if (!heights) heights = { min: 0.0, max: 0.0 };
     if (!centroid) centroid = { x: 0, z: 0 };
 
-    const ymin = (heights.max - heights.min) * 0.1 + heights.min;  // PARAM
-    const ymax = (heights.max - heights.min) * 0.2 + heights.min;  // PARAM
-    const vertices_ = vertices.filter((vertex, i) =>
-      Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2) < distXZ &&  // PARAM
-      ymin < -vertex.y && -vertex.y < ymax
+    const ymin = (heights.max - heights.min) * 0.1 + heights.min; // PARAM
+    const ymax = (heights.max - heights.min) * 0.2 + heights.min; // PARAM
+    const vertices_ = vertices.filter(
+      (vertex, i) =>
+        Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2) <
+          distXZ && // PARAM
+        ymin < -vertex.y &&
+        -vertex.y < ymax,
     );
 
     // only for debugging
@@ -377,7 +490,10 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
     const sumX = vertices_.reduce((sum, vertex) => sum + vertex.x, 0);
     const sumZ = vertices_.reduce((sum, vertex) => sum + vertex.z, 0);
 
-    const centroidFeet = { x: sumX / vertices_.length, z: sumZ / vertices_.length };
+    const centroidFeet = {
+      x: sumX / vertices_.length,
+      z: sumZ / vertices_.length,
+    };
 
     if (circle) {
       scene.remove(circle);
@@ -385,21 +501,23 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
     circle = getSearchAreaCircle(centroidFeet, distXZ, heights.min);
     scene.add(circle);
     renderer.render(scene, camera);
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 10));
 
     return centroidFeet;
   }
-
 
   async function calculateCentroidHead(vertices, heights, centroid, distXZ) {
     if (!heights) heights = { min: 0.0, max: 0.0 };
     if (!centroid) centroid = { x: 0, z: 0 };
 
-    const ymin = (heights.max - heights.min) * 0.9 + heights.min;  // PARAM
-    const ymax = (heights.max - heights.min) * 1.0 + heights.min;  // PARAM
-    const vertices_ = vertices.filter((vertex, i) =>
-      Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2) < distXZ &&  // PARAM
-      ymin < -vertex.y && -vertex.y < ymax
+    const ymin = (heights.max - heights.min) * 0.9 + heights.min; // PARAM
+    const ymax = (heights.max - heights.min) * 1.0 + heights.min; // PARAM
+    const vertices_ = vertices.filter(
+      (vertex, i) =>
+        Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2) <
+          distXZ && // PARAM
+        ymin < -vertex.y &&
+        -vertex.y < ymax,
     );
 
     // only for debugging
@@ -411,7 +529,10 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
     const sumX = vertices_.reduce((sum, vertex) => sum + vertex.x, 0);
     const sumZ = vertices_.reduce((sum, vertex) => sum + vertex.z, 0);
 
-    const centroidHead = { x: sumX / vertices_.length, z: sumZ / vertices_.length };
+    const centroidHead = {
+      x: sumX / vertices_.length,
+      z: sumZ / vertices_.length,
+    };
 
     if (circleHead) {
       scene.remove(circleHead);
@@ -419,17 +540,17 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
     circleHead = getSearchAreaCircle(centroidHead, distXZ * 0.33, heights.max);
     scene.add(circleHead);
     renderer.render(scene, camera);
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 10));
 
     return centroidHead;
   }
 
-
   function detectShoes(filteredVertices1, heights, centroid) {
-    const ymin = (heights.max - heights.min) * 0.05 + heights.min;  // PARAM
-    const vertices = filteredVertices1.filter(vertex =>
-      -vertex.y < ymin &&
-      Math.sqrt(vertex.x * vertex.x + vertex.z * vertex.z) < 0.5
+    const ymin = (heights.max - heights.min) * 0.05 + heights.min; // PARAM
+    const vertices = filteredVertices1.filter(
+      (vertex) =>
+        -vertex.y < ymin &&
+        Math.sqrt(vertex.x * vertex.x + vertex.z * vertex.z) < 0.5,
       // Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2) < 0.5
     );
 
@@ -441,9 +562,9 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
         frequencyMap.set(`${x},${z}`, { sum: 0, count: 0 });
       }
     }
-    vertices.forEach(vertex => {
+    vertices.forEach((vertex) => {
       const binKey = `${Math.round(vertex.x * 100)},${Math.round(vertex.z * 100)}`;
-      frequencyMap.get(binKey).sum += (- vertex.y - heights.min);
+      frequencyMap.get(binKey).sum += -vertex.y - heights.min;
       frequencyMap.get(binKey).count += 1;
     });
 
@@ -456,13 +577,14 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
     const frequencyList = Array.from(frequencyMap.values());
     frequencyList.sort((a, b) => b.count - a.count);
 
-    const countList = frequencyList.map(frequency => frequency.count);
-    const meanCount = countList.reduce((sum, count) => sum + count, 0) / countList.length;
+    const countList = frequencyList.map((frequency) => frequency.count);
+    const meanCount =
+      countList.reduce((sum, count) => sum + count, 0) / countList.length;
 
     // 個数が平均以上で、mean が 0.01 以上の場合、{sum, count, mean} に、{keep: true} を追加
     console.log("meanCount", meanCount);
     for (const frequency of frequencyList) {
-      frequency.keep = frequency.count > meanCount && frequency.mean > 0.01;  // PARAM
+      frequency.keep = frequency.count > meanCount && frequency.mean > 0.01; // PARAM
     }
 
     // frequencyMap の 各グリッドにおいて、その前後左右のグリッドのうち keep が false なものが 2 つ以上ある場合、keep を false にする。
@@ -486,7 +608,8 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
             }
           }
         }
-        if (count >= 5) {  // PARAM
+        if (count >= 5) {
+          // PARAM
           frequency.keep = false;
         }
       }
@@ -495,28 +618,41 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
     // filteredVertices1 のうち、
     // -vertex.y >= yminならキープ
     // -vertex.y < ymin の場合、Math.sqrt(vertex.x * vertex.x + vertex.z * vertex.z) < 0.5 で、かつ
-    const filteredVertices3 = filteredVertices1.filter(vertex =>
-      -vertex.y >= ymin ||
-      (-vertex.y >= heights.min && -vertex.y <= ymin && Math.sqrt(vertex.x * vertex.x + vertex.z * vertex.z) < 0.5 &&
-        frequencyMap.get(`${Math.round(vertex.x * 100)},${Math.round(vertex.z * 100)}`).keep)
+    const filteredVertices3 = filteredVertices1.filter(
+      (vertex) =>
+        -vertex.y >= ymin ||
+        (-vertex.y >= heights.min &&
+          -vertex.y <= ymin &&
+          Math.sqrt(vertex.x * vertex.x + vertex.z * vertex.z) < 0.5 &&
+          frequencyMap.get(
+            `${Math.round(vertex.x * 100)},${Math.round(vertex.z * 100)}`,
+          ).keep),
     );
 
     // 捨てた点群を filteredVertices4 に追加
-    const filteredVertices4 = filteredVertices1.filter(vertex =>
-      -vertex.y < heights.min ||
-      (-vertex.y < ymin && Math.sqrt(vertex.x * vertex.x + vertex.z * vertex.z) >= 0.5) ||
-      (-vertex.y < ymin && Math.sqrt(vertex.x * vertex.x + vertex.z * vertex.z) < 0.5 &&
-        !frequencyMap.get(`${Math.round(vertex.x * 100)},${Math.round(vertex.z * 100)}`).keep)
+    const filteredVertices4 = filteredVertices1.filter(
+      (vertex) =>
+        -vertex.y < heights.min ||
+        (-vertex.y < ymin &&
+          Math.sqrt(vertex.x * vertex.x + vertex.z * vertex.z) >= 0.5) ||
+        (-vertex.y < ymin &&
+          Math.sqrt(vertex.x * vertex.x + vertex.z * vertex.z) < 0.5 &&
+          !frequencyMap.get(
+            `${Math.round(vertex.x * 100)},${Math.round(vertex.z * 100)}`,
+          ).keep),
     );
 
-    return { filteredVertices3: filteredVertices3, filteredVertices4: filteredVertices4 };
+    return {
+      filteredVertices3: filteredVertices3,
+      filteredVertices4: filteredVertices4,
+    };
   }
 
   let urls = undefined;
 
   function createNewHeader(originalHeader, vertexCount) {
-    return originalHeader.map(line => {
-      if (line.startsWith('element vertex')) {
+    return originalHeader.map((line) => {
+      if (line.startsWith("element vertex")) {
         return `element vertex ${vertexCount}`;
       }
       return line;
@@ -527,37 +663,103 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
 
   {
     // expand the search range from the origin to find the target. 0.3 ~ max 3.0
-    ({ heights, distXZ } = await calculateHeights(plyData.vertices, null, null, 0.3, 1.0, 1));
-    centroid = await calculateCentroidFeet(plyData.vertices, heights, centroid, distXZ);
-
-    ({ heights, distXZ } = await calculateHeights(plyData.vertices, heights, centroid, 0.3, 1.0, 2));
-    centroid = await calculateCentroidFeet(plyData.vertices, heights, centroid, distXZ);
-
-    const filteredVertices6 = plyData.vertices.filter((vertex, i) =>
-      Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2) <= distXZ &&
-      -vertex.y >= heights.min - 0.5 && -vertex.y <= heights.max + 0.5
+    ({ heights, distXZ } = await calculateHeights(
+      plyData.vertices,
+      null,
+      null,
+      0.3,
+      1.0,
+      1,
+    ));
+    centroid = await calculateCentroidFeet(
+      plyData.vertices,
+      heights,
+      centroid,
+      distXZ,
     );
-    const filteredVertices7 = plyData.vertices.filter((vertex, i) =>
-      Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2) > distXZ ||
-      -vertex.y < heights.min - 0.5 || -vertex.y > heights.max + 0.5
+
+    ({ heights, distXZ } = await calculateHeights(
+      plyData.vertices,
+      heights,
+      centroid,
+      0.3,
+      1.0,
+      2,
+    ));
+    centroid = await calculateCentroidFeet(
+      plyData.vertices,
+      heights,
+      centroid,
+      distXZ,
     );
 
-    centroid = await calculateCentroidFeet(filteredVertices6, heights, centroid, distXZ);
-    ({ heights, distXZ } = await calculateHeights(filteredVertices6, heights, centroid, distXZ, 0.5, 3));  // 0.33 or 0.5  // frkw
+    const filteredVertices6 = plyData.vertices.filter(
+      (vertex, i) =>
+        Math.sqrt(
+          (vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2,
+        ) <= distXZ &&
+        -vertex.y >= heights.min - 0.5 &&
+        -vertex.y <= heights.max + 0.5,
+    );
+    const filteredVertices7 = plyData.vertices.filter(
+      (vertex, i) =>
+        Math.sqrt((vertex.x - centroid.x) ** 2 + (vertex.z - centroid.z) ** 2) >
+          distXZ ||
+        -vertex.y < heights.min - 0.5 ||
+        -vertex.y > heights.max + 0.5,
+    );
 
-    const { filteredVertices3, filteredVertices4 } = detectShoes(filteredVertices6, heights, centroid);
+    centroid = await calculateCentroidFeet(
+      filteredVertices6,
+      heights,
+      centroid,
+      distXZ,
+    );
+    ({ heights, distXZ } = await calculateHeights(
+      filteredVertices6,
+      heights,
+      centroid,
+      distXZ,
+      0.5,
+      3,
+    )); // 0.33 or 0.5  // frkw
+
+    const { filteredVertices3, filteredVertices4 } = detectShoes(
+      filteredVertices6,
+      heights,
+      centroid,
+    );
     const filteredVertices5 = filteredVertices7.concat(filteredVertices4);
 
-    centroidHead = await calculateCentroidHead(filteredVertices3, heights, centroid, distXZ);
+    centroidHead = await calculateCentroidHead(
+      filteredVertices3,
+      heights,
+      centroid,
+      distXZ,
+    );
 
-    const newHeader1 = createNewHeader(plyData.header, filteredVertices3.length);
-    const newPlyData1 = parser.createPLYFile(newHeader1, filteredVertices3, plyData.vertexSize);
-    const blob1 = new Blob([newPlyData1], { type: 'application/octet-stream' });
+    const newHeader1 = createNewHeader(
+      plyData.header,
+      filteredVertices3.length,
+    );
+    const newPlyData1 = parser.createPLYFile(
+      newHeader1,
+      filteredVertices3,
+      plyData.vertexSize,
+    );
+    const blob1 = new Blob([newPlyData1], { type: "application/octet-stream" });
     const url1 = URL.createObjectURL(blob1);
 
-    const newHeader2 = createNewHeader(plyData.header, filteredVertices5.length);
-    const newPlyData2 = parser.createPLYFile(newHeader2, filteredVertices5, plyData.vertexSize);
-    const blob2 = new Blob([newPlyData2], { type: 'application/octet-stream' });
+    const newHeader2 = createNewHeader(
+      plyData.header,
+      filteredVertices5.length,
+    );
+    const newPlyData2 = parser.createPLYFile(
+      newHeader2,
+      filteredVertices5,
+      plyData.vertexSize,
+    );
+    const blob2 = new Blob([newPlyData2], { type: "application/octet-stream" });
     const url2 = URL.createObjectURL(blob2);
 
     urls = [url1, url2];
@@ -568,13 +770,27 @@ async function cleanSplats(gsPath, loadingSpinner, hints = null, scene = null, c
   scene.remove(axesHelper);
 
   console.log("cleanSplats", centroid, heights);
-  loadingSpinner.removeTask(task1);
+  loadingSpinner?.removeTask(task1);
 
-  return { urls: urls, centroid: centroid, heights: heights, distXZ: distXZ, centroidHead: centroidHead };
+  return {
+    urls: urls,
+    centroid: centroid,
+    heights: heights,
+    distXZ: distXZ,
+    centroidHead: centroidHead,
+  };
 }
 
-
-async function findBestAngleInRange(scene, camera, renderer, poseDetector, startAngle, endAngle, steps, radius) {
+async function findBestAngleInRange(
+  scene,
+  camera,
+  renderer,
+  poseDetector,
+  startAngle,
+  endAngle,
+  steps,
+  radius,
+) {
   // Store angles and scores in an array of objects
   const measurements = [];
 
@@ -589,15 +805,14 @@ async function findBestAngleInRange(scene, camera, renderer, poseDetector, start
     camera.updateMatrixWorld();
 
     renderer.render(scene, camera);
-    const dataURL = renderer.domElement.toDataURL('image/png');
-    const keypoints = await poseDetector.detect(dataURL, false);
-    await new Promise(resolve => setTimeout(resolve, 30));  // wait for canvas
+    const keypoints = await poseDetector.detectFrame(false);
+    await new Promise((resolve) => setTimeout(resolve, 30)); // wait for canvas
     let score = -Infinity;
 
     if (keypoints && keypoints.length > 0) {
       // const left = keypoints[23];  // left_hip
       // const right = keypoints[24]; // right_hip
-      const left = keypoints[15];  // left_wrist
+      const left = keypoints[15]; // left_wrist
       const right = keypoints[16]; // right_wrist
       if (left && right) {
         score = left.x - right.x;
@@ -613,7 +828,8 @@ async function findBestAngleInRange(scene, camera, renderer, poseDetector, start
     // For full circle scan (360°), use a sliding window of 5 values
     for (let i = 0; i < steps; i++) {
       const window = [];
-      for (let j = -2; j <= 2; j++) {  // PARAM
+      for (let j = -2; j <= 2; j++) {
+        // PARAM
         let index = (i + j) % steps;
         if (index < 0) index += steps;
         window.push(measurements[index]);
@@ -621,85 +837,137 @@ async function findBestAngleInRange(scene, camera, renderer, poseDetector, start
 
       // Calculate average score for this window
       const validScores = window
-        .map(m => m.score)
-        .filter(score => score !== -Infinity);  // Filter out invalid scores
+        .map((m) => m.score)
+        .filter((score) => score !== -Infinity); // Filter out invalid scores
 
       if (validScores.length === 0) continue;
 
-      const avgScore = validScores.reduce((sum, score) => sum + score, 0) / validScores.length;
+      const avgScore =
+        validScores.reduce((sum, score) => sum + score, 0) / validScores.length;
       if (avgScore > bestMeasurement.score) {
         bestMeasurement = {
           angle: measurements[i].angle,
-          score: avgScore
+          score: avgScore,
         };
       }
     }
   } else {
     // For smaller ranges, just use the direct comparison
-    bestMeasurement = measurements.reduce((best, current) =>
-      current.score > best.score ? current : best,
-      { angle: null, score: -Infinity }
+    bestMeasurement = measurements.reduce(
+      (best, current) => (current.score > best.score ? current : best),
+      { angle: null, score: -Infinity },
     );
   }
-  console.log("bestAngle", bestMeasurement.angle, "bestScore", bestMeasurement.score);
+  console.log(
+    "bestAngle",
+    bestMeasurement.angle,
+    "bestScore",
+    bestMeasurement.score,
+  );
   return { angle: bestMeasurement.angle, score: bestMeasurement.score };
 }
 
-
-async function moveCameraAndDetect(camera, scene, renderer, poseDetector, angle, radius, radiusMultiplier = 1.0, visualize = true) {
+async function moveCameraAndDetect(
+  camera,
+  scene,
+  renderer,
+  poseDetector,
+  angle,
+  radius,
+  radiusMultiplier = 1.0,
+  visualize = true,
+) {
   camera.position.x = radius * radiusMultiplier * Math.sin(angle);
   camera.position.z = radius * radiusMultiplier * Math.cos(angle);
   camera.lookAt(0, 0, 0);
   camera.updateMatrixWorld();
 
+  poseDetector.onDiagnostic?.("姿勢推定モデルの準備待ち");
   await poseDetector.loadingPromise;
+  poseDetector.onDiagnostic?.("姿勢推定用の画像を描画・取得中");
   renderer.render(scene, camera);
-  const dataURL = renderer.domElement.toDataURL('image/png');
-  return await poseDetector.detect(dataURL, visualize);
+  return await poseDetector.detectFrame(visualize);
 }
-
 
 async function saveError(message, fileName) {
   console.error(message);
 
-  const timestamp = new Date().toISOString()
-    .replace(/[-:T.Z]/g, '');
+  const timestamp = new Date().toISOString().replace(/[-:T.Z]/g, "");
   const errorLog = { timestamp, fileName, message };
 
   const errorText = JSON.stringify(errorLog, null, 2);
 
-  const blob = new Blob([errorText], { type: 'text/plain' });
+  const blob = new Blob([errorText], { type: "text/plain" });
   const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
+  const a = document.createElement("a");
   a.href = url;
-  a.download = `error_${fileName ? fileName.replace(/\.gvrm$/, '') : 'unknown'}_${timestamp}.txt`;
+  a.download = `error_${fileName ? fileName.replace(/\.gvrm$/, "") : "unknown"}_${timestamp}.txt`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
 
-
 function getSearchAreaCircle(centroid, distXZ, floorY) {
   const circleGeometry = new THREE.CircleGeometry(distXZ, 64);
-  const circleMaterial = new THREE.MeshBasicMaterial(
-    { color: 0x00ff00, wireframe: true, transparent: true, opacity: 0.1 });
+  const circleMaterial = new THREE.MeshBasicMaterial({
+    color: 0x00ff00,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.1,
+  });
   let circle = new THREE.Mesh(circleGeometry, circleMaterial);
   circle.rotateX(-Math.PI / 2);
-  circle.position.x = -centroid.x;  // CAUTION
+  circle.position.x = -centroid.x; // CAUTION
   circle.position.z = centroid.z;
   circle.position.y = floorY;
   return circle;
 }
 
-
-export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage = null, useGPU = false, nobg = false, nocheck = false, fileName = null, savePly = false, hints = null, { exportOnly = false, onPoseDiagnostic } = {}) {
-  let gs, character, gs0, gsPaths, centroid, heights, distXZ, centroidHead, circle, circleHead, radius, boneOperations;
+export async function preprocess(
+  vrmPath,
+  gsPath,
+  scene,
+  camera,
+  renderer,
+  stage = null,
+  useGPU = false,
+  nobg = false,
+  nocheck = false,
+  fileName = null,
+  savePly = false,
+  hints = null,
+  { exportOnly = false, onPoseDiagnostic, onStage, onGpuDiagnostic, poseModelType = 'full', poseInputHeight = 720 } = {},
+) {
+  let gs,
+    character,
+    gs0,
+    gsPaths,
+    centroid,
+    heights,
+    distXZ,
+    centroidHead,
+    circle,
+    circleHead,
+    radius,
+    boneOperations;
   const gsPathOrig = gsPath;
   let vrmScale = null;
   const cameraPosition0 = new THREE.Vector3().copy(camera.position);
-  const poseDetector = new PoseDetector(scene, camera, renderer, undefined, undefined, undefined, onPoseDiagnostic);
-  const loadingSpinner = new DropInViewer().viewer.loadingSpinner;
+  const poseDetector = new PoseDetector(
+    scene,
+    camera,
+    renderer,
+    undefined,
+    undefined,
+    undefined,
+    onPoseDiagnostic,
+    poseModelType,
+    exportOnly,
+    poseInputHeight,
+  );
+  // The mobile export page already displays progress and needs no auxiliary viewer.
+  const loadingSpinner = exportOnly ? null : new DropInViewer().viewer.loadingSpinner;
   // Handle early model-load failures until the first capture awaits the same promise.
   if (exportOnly) poseDetector.loadingPromise.catch(() => {});
 
@@ -710,28 +978,59 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
       await splats.viewer.dispose();
     }
     for (const url of gsPaths ?? []) URL.revokeObjectURL(url);
-    loadingSpinner.removeAllTasks();
-    loadingSpinner.setContainer(null);
-    await poseDetector.loadingPromise.then(() => poseDetector.detector.dispose(), () => {});
+    loadingSpinner?.removeAllTasks();
+    loadingSpinner?.setContainer(null);
+    await releasePoseDetector();
+  }
+  async function releasePoseDetector() {
+    await poseDetector.loadingPromise.catch(() => {});
+    poseDetector.detector?.dispose();
+    poseDetector.detector = null;
+    if (poseDetector.captureCanvas) {
+      poseDetector.captureCanvas.width = poseDetector.captureCanvas.height = 0;
+      poseDetector.captureCanvas = null;
+    }
   }
   console.log("hints", hints);
 
-  async function moveCameraAndDetect_(camera, scene, renderer, poseDetector, angle, radius, radiusMultiplier = 1.0, visualize = true) {
-    const result = await moveCameraAndDetect(camera, scene, renderer, poseDetector, angle, radius, radiusMultiplier, visualize);
+  async function moveCameraAndDetect_(
+    camera,
+    scene,
+    renderer,
+    poseDetector,
+    angle,
+    radius,
+    radiusMultiplier = 1.0,
+    visualize = true,
+  ) {
+    const result = await moveCameraAndDetect(
+      camera,
+      scene,
+      renderer,
+      poseDetector,
+      angle,
+      radius,
+      radiusMultiplier,
+      visualize,
+    );
     if (!result) {
-      console.error(`Failed to detect pose at angle: ${angle.toFixed(3)} [ErrorID 1]`);
-      throw new Error(`Failed to detect pose at angle: ${angle.toFixed(3)} [ErrorID 1]`);
+      console.error(
+        `Failed to detect pose at angle: ${angle.toFixed(3)} [ErrorID 1]`,
+      );
+      throw new Error(
+        `Failed to detect pose at angle: ${angle.toFixed(3)} [ErrorID 1]`,
+      );
     }
     return result;
   }
 
   try {
-
+    onStage?.("prepare");
     if (stage === null) {
-      stage = '0';
+      stage = "0";
     }
 
-    if (stage && !['0', '1', '2', '3'].includes(stage)) {
+    if (stage && !["0", "1", "2", "3"].includes(stage)) {
       console.error("stage must be '0', '1', '2', or '3'");
       throw new Error("stage must be '0', '1', '2', or '3'");
     }
@@ -743,15 +1042,32 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
         camera.lookAt(0, 0, 0);
         camera.updateMatrixWorld();
 
-        gs0 = await GVRM.initGS(gsPath, undefined, undefined, scene);
-        for (let i = 0; i < gs0.splatCount; i++) {
-          gs0.colors[i * 4 + 3] /= 12.0;
+        if (!exportOnly) {
+          gs0 = await GVRM.initGS(gsPath, undefined, undefined, scene);
+          for (let i = 0; i < gs0.splatCount; i++) {
+            gs0.colors[i * 4 + 3] /= 12.0;
+          }
+          gs0.splatMesh.updateDataTexturesFromBaseData(0, gs0.splatCount - 1);
+          renderer.render(scene, camera);
+          await new Promise((resolve) => setTimeout(resolve, 30));
         }
-        gs0.splatMesh.updateDataTexturesFromBaseData(0, gs0.splatCount - 1);
-        renderer.render(scene, camera);
-        await new Promise(resolve => setTimeout(resolve, 30));
 
-        ({ urls: gsPaths, centroid, heights, distXZ, centroidHead } = await cleanSplats(gsPath, loadingSpinner, hints, scene, camera, renderer, circle, circleHead));
+        ({
+          urls: gsPaths,
+          centroid,
+          heights,
+          distXZ,
+          centroidHead,
+        } = await cleanSplats(
+          gsPath,
+          loadingSpinner,
+          hints,
+          scene,
+          camera,
+          renderer,
+          circle,
+          circleHead,
+        ));
 
         if (gsPaths.length === 1) {
           console.error("Only one PLY path returned. Choose stage=2");
@@ -759,7 +1075,7 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
         }
         gsPath = gsPaths[0];
 
-        await gs0.viewer.dispose();
+        if (gs0) await gs0.viewer.dispose();
         camera.position.copy(cameraPosition0);
         camera.lookAt(0, 0, 0);
         camera.updateMatrixWorld();
@@ -780,7 +1096,13 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
     // main gs
     try {
       gs = await GVRM.initGS(gsPath, undefined, undefined, scene);
-      character = await GVRM.initVRM(vrmPath, scene, camera, renderer, vrmScale);
+      character = await GVRM.initVRM(
+        vrmPath,
+        scene,
+        camera,
+        renderer,
+        vrmScale,
+      );
     } catch (error) {
       console.error(`Error loading main GS or VRM: ${error.message}`);
       throw new Error(`Error loading main GS or VRM: ${error.message}`);
@@ -790,17 +1112,24 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
     if (stage < 1) {
       try {
         if (!vrmScale) {
-          vrmScale = (heights.max - heights.min) / (- character.ground * 2 + 0.05);
+          vrmScale =
+            (heights.max - heights.min) / (-character.ground * 2 + 0.05);
         }
         console.log("vrmScale", vrmScale);
 
         await character.leave(scene);
-        character = await GVRM.initVRM(vrmPath, scene, camera, renderer, vrmScale);
+        character = await GVRM.initVRM(
+          vrmPath,
+          scene,
+          camera,
+          renderer,
+          vrmScale,
+        );
         character.currentVrm.scene.position.z = 0.02;
 
         const gsScene = gs.viewer.splatMesh.scenes[0];
         gsScene.position.y = character.ground - heights.min;
-        gsScene.position.x += centroid.x;  // CAUTION
+        gsScene.position.x += centroid.x; // CAUTION
         gsScene.position.z -= centroid.z;
         gsScene.updateMatrixWorld();
 
@@ -808,7 +1137,11 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
         gs0Scene.position.copy(gsScene.position);
         gs0Scene.updateMatrixWorld();
 
-        circle = getSearchAreaCircle(character.currentVrm.scene.position, distXZ, character.ground);
+        circle = getSearchAreaCircle(
+          character.currentVrm.scene.position,
+          distXZ,
+          character.ground,
+        );
         scene.add(circle);
       } catch (error) {
         console.error(`Error adjusting position and scale: ${error.message}`);
@@ -819,10 +1152,13 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
     if (gs0) {
       for (let i = 0; i < gs0.splatCount; i++) {
         const pos = new THREE.Vector3(
-          gs0.centers0[i * 3 + 0], gs0.centers0[i * 3 + 1], gs0.centers0[i * 3 + 2]
+          gs0.centers0[i * 3 + 0],
+          gs0.centers0[i * 3 + 1],
+          gs0.centers0[i * 3 + 2],
         );
         const distXZ = Math.sqrt(
-          (pos.x - centroid.x) * (pos.x - centroid.x) + (pos.z - centroid.z) * (pos.z - centroid.z)
+          (pos.x - centroid.x) * (pos.x - centroid.x) +
+            (pos.z - centroid.z) * (pos.z - centroid.z),
         );
         if (distXZ > 0.5) {
           gs0.colors[i * 4 + 3] = 0.0;
@@ -835,21 +1171,40 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
     if (stage < 1) {
       try {
         const position0 = new THREE.Vector3().copy(camera.position);
-        radius = Math.sqrt(position0.x * position0.x + position0.z * position0.z);
+        radius = Math.sqrt(
+          position0.x * position0.x + position0.z * position0.z,
+        );
 
-        const angle1 = 0, angle2 = Math.PI * 2;
+        const angle1 = 0,
+          angle2 = Math.PI * 2;
         const coarseResult = await findBestAngleInRange(
-          scene, camera, renderer, poseDetector, angle1, angle2, 12, radius);
+          scene,
+          camera,
+          renderer,
+          poseDetector,
+          angle1,
+          angle2,
+          12,
+          radius,
+        );
 
         if (coarseResult.angle === null) {
-          console.error('Failed to detect initial direction [ErrorID 2]');
-          throw new Error('Failed to detect initial direction [ErrorID 2]');
+          console.error("Failed to detect initial direction [ErrorID 2]");
+          throw new Error("Failed to detect initial direction [ErrorID 2]");
         }
 
         const angle3 = coarseResult.angle - Math.PI / 10;
         const angle4 = coarseResult.angle + Math.PI / 10;
         const fineResult = await findBestAngleInRange(
-          scene, camera, renderer, poseDetector, angle3, angle4, 12, radius);
+          scene,
+          camera,
+          renderer,
+          poseDetector,
+          angle3,
+          angle4,
+          12,
+          radius,
+        );
 
         camera.position.x = radius * Math.sin(0);
         camera.position.z = radius * Math.cos(0);
@@ -860,8 +1215,15 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
         const originalPosition = gsScene.position.clone();
         gsScene.position.set(0, originalPosition.y, 0);
         gsScene.rotation.y = -fineResult.angle;
-        const rotatedPosition = new THREE.Vector3(originalPosition.x, 0, originalPosition.z);
-        rotatedPosition.applyAxisAngle(new THREE.Vector3(0, 1, 0), -fineResult.angle);  // -angle
+        const rotatedPosition = new THREE.Vector3(
+          originalPosition.x,
+          0,
+          originalPosition.z,
+        );
+        rotatedPosition.applyAxisAngle(
+          new THREE.Vector3(0, 1, 0),
+          -fineResult.angle,
+        ); // -angle
         gsScene.position.x = rotatedPosition.x;
         gsScene.position.z = rotatedPosition.z;
         gsScene.position.y = originalPosition.y;
@@ -874,12 +1236,23 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
 
         centroidHead.x -= centroid.x;
         centroidHead.z -= centroid.z;
-        const rotatedCentroidHead = (new THREE.Vector3(centroidHead.x, 0, centroidHead.z)).clone();
-        rotatedCentroidHead.applyAxisAngle(new THREE.Vector3(0, 1, 0), fineResult.angle);  // +angle
+        const rotatedCentroidHead = new THREE.Vector3(
+          centroidHead.x,
+          0,
+          centroidHead.z,
+        ).clone();
+        rotatedCentroidHead.applyAxisAngle(
+          new THREE.Vector3(0, 1, 0),
+          fineResult.angle,
+        ); // +angle
         centroidHead.x = rotatedCentroidHead.x;
         centroidHead.z = rotatedCentroidHead.z;
 
-        circleHead = getSearchAreaCircle(centroidHead, distXZ * 0.33, -character.ground);
+        circleHead = getSearchAreaCircle(
+          centroidHead,
+          distXZ * 0.33,
+          -character.ground,
+        );
         circleHead.material.visible = false;
         scene.add(circleHead);
       } catch (error) {
@@ -895,26 +1268,52 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
       try {
         console.log("Checking the ground...");
         const result = await findBestAngleInRange(
-          scene, camera, renderer, poseDetector, -Math.PI / 15.0, Math.PI / 15.0, 12, radius * 1.5);
+          scene,
+          camera,
+          renderer,
+          poseDetector,
+          -Math.PI / 15.0,
+          Math.PI / 15.0,
+          12,
+          radius * 1.5,
+        );
 
-        await moveCameraAndDetect_(camera, scene, renderer, poseDetector, result.angle, radius, 1.5, true);
+        await moveCameraAndDetect_(
+          camera,
+          scene,
+          renderer,
+          poseDetector,
+          result.angle,
+          radius,
+          1.5,
+          true,
+        );
 
         // return error if the height of the knee is lower than the height of the circle.
         const leftKnee = poseDetector.keypointAxes.get(25);
         const rightKnee = poseDetector.keypointAxes.get(26);
         const kneeHeight = (leftKnee.position.y + rightKnee.position.y) / 2.0;
-        console.log("kneeHeight", kneeHeight, "circle.position.y", circle.position.y);
+        console.log(
+          "kneeHeight",
+          kneeHeight,
+          "circle.position.y",
+          circle.position.y,
+        );
         if (kneeHeight < circle.position.y) {
           let hintsKneeHeight = kneeHeight - character.ground + heights.min;
           let hintsGround = heights.min;
           if (hints) {
-            hints = null;  // no retry
+            hints = null; // no retry
           } else {
             // The ground is below the knees!
             hints = { kneeHeight: hintsKneeHeight };
           }
-          console.error(`Failed to detect the ground. knee: ${hintsKneeHeight}, ground: ${hintsGround} [ErrorID 3]`);
-          throw new Error(`Failed to detect the ground. knee: ${hintsKneeHeight}, ground: ${hintsGround} [ErrorID 3]`);
+          console.error(
+            `Failed to detect the ground. knee: ${hintsKneeHeight}, ground: ${hintsGround} [ErrorID 3]`,
+          );
+          throw new Error(
+            `Failed to detect the ground. knee: ${hintsKneeHeight}, ground: ${hintsGround} [ErrorID 3]`,
+          );
         }
       } catch (error) {
         console.error(`Error in checking the ground: ${error.message}`);
@@ -922,8 +1321,7 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
       }
     }
 
-    camera.position.copy(cameraPosition0);  // maybe important for pose detection robustness
-
+    camera.position.copy(cameraPosition0); // maybe important for pose detection robustness
 
     // adjust the tilt of the vrm
     try {
@@ -942,7 +1340,6 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
       throw new Error(`Error adjusting the tilt of the VRM: ${error.message}`);
     }
 
-
     // apply bone operations
     if (stage < 2) {
       try {
@@ -952,8 +1349,18 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
         boneOperations = params.boneOperations;
 
         // front camera
-        await moveCameraAndDetect_(camera, scene, renderer, poseDetector, 0, radius, 1.0, true);
-        {  // "left_shoulder" and "left_wrist"
+        await moveCameraAndDetect_(
+          camera,
+          scene,
+          renderer,
+          poseDetector,
+          0,
+          radius,
+          1.0,
+          true,
+        );
+        {
+          // "left_shoulder" and "left_wrist"
           const point11 = poseDetector.keypointAxes.get(11).position;
           const point15 = poseDetector.keypointAxes.get(15).position;
 
@@ -964,18 +1371,22 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
 
           const angleDegrees = angleRadians * (180 / Math.PI);
           // console.log(angleDegrees, -180.0 - angleDegrees);
-          boneOperations[2]["rotation"]["z"] = - angleDegrees;
+          boneOperations[2]["rotation"]["z"] = -angleDegrees;
 
           // Left hand is positioned further in the -X than the left elbow.
           // const point13 = poseDetector.keypointAxes.get(13).position;
           // if (point15.x < point13.x) {
 
           // Left hand is positioned further in the -X than the thresh.
-          const point12 = poseDetector.keypointAxes.get(12).position;  // right_shoulder
+          const point12 = poseDetector.keypointAxes.get(12).position; // right_shoulder
           const threshX = point11.x * 0.67 + point12.x * 0.33;
           if (point15.x < threshX) {
-            console.error(`A-pose check failed. left hand is bent inside. left hand: ${point15.x.toFixed(2)}, thresh: ${threshX.toFixed(2)} [ErrorID 4]`);
-            throw new Error(`A-pose check failed. left hand is bent inside. left hand: ${point15.x.toFixed(2)}, thresh: ${threshX.toFixed(2)} [ErrorID 4]`);
+            console.error(
+              `A-pose check failed. left hand is bent inside. left hand: ${point15.x.toFixed(2)}, thresh: ${threshX.toFixed(2)} [ErrorID 4]`,
+            );
+            throw new Error(
+              `A-pose check failed. left hand is bent inside. left hand: ${point15.x.toFixed(2)}, thresh: ${threshX.toFixed(2)} [ErrorID 4]`,
+            );
           }
 
           const tempAngle = 90 + angleDegrees;
@@ -986,7 +1397,8 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
           // }
         }
 
-        {  // "right_shoulder" and "right_wrist"
+        {
+          // "right_shoulder" and "right_wrist"
           const point12 = poseDetector.keypointAxes.get(12).position;
           const point16 = poseDetector.keypointAxes.get(16).position;
 
@@ -1005,11 +1417,15 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
           // if (point16.x > point14.x) {
 
           // Right hand is positioned further in the +X than the thresh.
-          const point11 = poseDetector.keypointAxes.get(11).position;  // left_shoulder
+          const point11 = poseDetector.keypointAxes.get(11).position; // left_shoulder
           const threshX = point11.x * 0.33 + point12.x * 0.67;
           if (point16.x > threshX) {
-            console.error(`A-pose check failed. right hand is bent inside. right hand: ${point16.x.toFixed(2)}, thresh: ${threshX.toFixed(2)} [ErrorID 4]`);
-            throw new Error(`A-pose check failed. right hand is bent inside. right hand: ${point16.x.toFixed(2)}, thresh: ${threshX.toFixed(2)} [ErrorID 4]`);
+            console.error(
+              `A-pose check failed. right hand is bent inside. right hand: ${point16.x.toFixed(2)}, thresh: ${threshX.toFixed(2)} [ErrorID 4]`,
+            );
+            throw new Error(
+              `A-pose check failed. right hand is bent inside. right hand: ${point16.x.toFixed(2)}, thresh: ${threshX.toFixed(2)} [ErrorID 4]`,
+            );
           }
 
           const tempAngle = -angleDegrees - 90.0;
@@ -1020,7 +1436,8 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
           // }
         }
 
-        {  // "left_hip" and "left_ankle"
+        {
+          // "left_hip" and "left_ankle"
           const point23 = poseDetector.keypointAxes.get(23).position;
           const point27 = poseDetector.keypointAxes.get(27).position;
 
@@ -1034,7 +1451,8 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
           boneOperations[4]["rotation"]["z"] = -90.0 - angleDegrees;
         }
 
-        {  // "right_hip" and "right_ankle"
+        {
+          // "right_hip" and "right_ankle"
           const point24 = poseDetector.keypointAxes.get(24).position;
           const point28 = poseDetector.keypointAxes.get(28).position;
 
@@ -1049,12 +1467,31 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
         }
 
         // smooth camera move
-        await moveCameraAndDetect_(camera, scene, renderer, poseDetector, -Math.PI / 4.0, radius, 1.5, true);
+        await moveCameraAndDetect_(
+          camera,
+          scene,
+          renderer,
+          poseDetector,
+          -Math.PI / 4.0,
+          radius,
+          1.5,
+          true,
+        );
 
         // right camera
-        await moveCameraAndDetect_(camera, scene, renderer, poseDetector, -Math.PI / 2.0, radius, 1.5, true);
+        await moveCameraAndDetect_(
+          camera,
+          scene,
+          renderer,
+          poseDetector,
+          -Math.PI / 2.0,
+          radius,
+          1.5,
+          true,
+        );
 
-        {  // "right_shoulder" and "right_wrist"
+        {
+          // "right_shoulder" and "right_wrist"
           const point12 = poseDetector.keypointAxes.get(12).position;
           const point16 = poseDetector.keypointAxes.get(16).position;
 
@@ -1068,14 +1505,51 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
         }
 
         // smooth camera move
-        await moveCameraAndDetect_(camera, scene, renderer, poseDetector, -Math.PI / 4.0, radius, 1.5, true);
-        await moveCameraAndDetect_(camera, scene, renderer, poseDetector, 0, radius, 1.5, true);
-        await moveCameraAndDetect_(camera, scene, renderer, poseDetector, Math.PI / 4.0, radius, 1.5, true);
+        await moveCameraAndDetect_(
+          camera,
+          scene,
+          renderer,
+          poseDetector,
+          -Math.PI / 4.0,
+          radius,
+          1.5,
+          true,
+        );
+        await moveCameraAndDetect_(
+          camera,
+          scene,
+          renderer,
+          poseDetector,
+          0,
+          radius,
+          1.5,
+          true,
+        );
+        await moveCameraAndDetect_(
+          camera,
+          scene,
+          renderer,
+          poseDetector,
+          Math.PI / 4.0,
+          radius,
+          1.5,
+          true,
+        );
 
         // left camera
-        await moveCameraAndDetect_(camera, scene, renderer, poseDetector, Math.PI / 2.0, radius, 1.5, true);
+        await moveCameraAndDetect_(
+          camera,
+          scene,
+          renderer,
+          poseDetector,
+          Math.PI / 2.0,
+          radius,
+          1.5,
+          true,
+        );
 
-        {  // "left_shoulder" and "left_wrist"
+        {
+          // "left_shoulder" and "left_wrist"
           const point11 = poseDetector.keypointAxes.get(11).position;
           const point15 = poseDetector.keypointAxes.get(15).position;
 
@@ -1089,12 +1563,20 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
         }
 
         // front camera (natural view)
-        await moveCameraAndDetect_(camera, scene, renderer, poseDetector, 0, radius, 1.0, true);
+        await moveCameraAndDetect_(
+          camera,
+          scene,
+          renderer,
+          poseDetector,
+          0,
+          radius,
+          1.0,
+          true,
+        );
 
         poseDetector.keypointAxes.forEach((axes) => {
           axes.visible = false;
         });
-
 
         GVRMUtils.resetPose(character, boneOperations);
         // TODO: refactor (merge with the above)
@@ -1115,24 +1597,46 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
         // TODO: refactor
         character.currentVrm.scene.updateMatrixWorld(true);
       } catch (error) {
-        console.error(`Error loading default bone operations: ${error.message}`);
-        throw new Error(`Error loading default bone operations: ${error.message}`);
+        console.error(
+          `Error loading default bone operations: ${error.message}`,
+        );
+        throw new Error(
+          `Error loading default bone operations: ${error.message}`,
+        );
       }
     }
 
-
-    const { pmc, capsuleBoneIndex } = GVRMUtils.getPointsMeshCapsules(character);
+    const { pmc, capsuleBoneIndex } =
+      GVRMUtils.getPointsMeshCapsules(character);
     GVRMUtils.addPMC(scene, pmc);
     GVRMUtils.visualizePMC(pmc, false);
     renderer.render(scene, camera);
 
     if (!nocheck) {
-      await finalCheck(pmc, moveCameraAndDetect_, camera, scene, renderer, poseDetector, radius, vrmScale, 0.15);
+      await finalCheck(
+        pmc,
+        moveCameraAndDetect_,
+        camera,
+        scene,
+        renderer,
+        poseDetector,
+        radius,
+        vrmScale,
+        0.15,
+      );
     }
 
     camera.position.copy(cameraPosition0);
 
     // camera.position.y = cameraPosition0.y;
+    if (exportOnly) {
+      await releasePoseDetector();
+      if (gs0) {
+        scene.remove(gs0);
+        await gs0.viewer.dispose();
+        gs0 = null;
+      }
+    }
     if (gs0) {
       for (let i = 0; i < gs0.splatCount; i++) {
         gs0.colors[i * 4 + 3] = gs0.colors0[i * 4 + 3] / 12.0;
@@ -1150,17 +1654,141 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
 
     async function preprocess2() {
       try {
-        if (!useGPU) {
-          await assignSplatsToBones(gs, pmc.capsules, capsuleBoneIndex);
-          await assignSplatsToPoints(character, gs, pmc.capsules, capsuleBoneIndex);
-        } else {
-          await assignSplatsToBonesGL(gs, pmc.capsules, capsuleBoneIndex);
-          await assignSplatsToPointsGL(character, gs, pmc.capsules, capsuleBoneIndex);
+        onStage?.("bones");
+
+        const comparison = new URLSearchParams(location.search).get("compare");
+        if (
+          useGPU &&
+          onGpuDiagnostic &&
+          comparison !== null
+        ) {
+          const quick = exportOnly && comparison === "quick";
+          // Keep original splat indices, including the known failing points 126–134.
+          const sample = quick ? Object.create(gs) : gs;
+          if (quick) {
+            sample.splatCount = Math.min(gs.splatCount, 1024);
+            sample.colors = gs.colors.slice(0, sample.splatCount * 4);
+            // Assignment colors are preview-only. The full mesh's upload range
+            // starts at lastBuildSplatCount, beyond the end of this sample.
+            sample.splatMesh = { updateDataTexturesFromBaseData() {} };
+          }
+          const capsules = pmc.capsules;
+
+          // 同じ座標と姿勢で、各スプラットに選ばれた骨を比較する。
+          await assignSplatsToBones(sample, capsules, capsuleBoneIndex);
+          const cpuBones = sample.splatBoneIndices;
+
+          await assignSplatsToBonesGL(sample, capsules, capsuleBoneIndex);
+          const gpuBones = sample.splatBoneIndices;
+
+          // 次は両方に CPU の骨を渡す。骨の違いが頂点比較に混ざるのを防ぐ。
+          sample.splatBoneIndices = cpuBones;
+          await assignSplatsToPoints(character, sample, capsules, capsuleBoneIndex);
+          const cpuVertices = sample.splatVertexIndices;
+          const cpuOffsets = sample.splatRelativePoses;
+
+          await assignSplatsToPointsGL(
+            character,
+            sample,
+            capsules,
+            capsuleBoneIndex,
+            false,
+            onGpuDiagnostic,
+          );
+          const gpuVertices = sample.splatVertexIndices;
+          const gpuOffsets = sample.splatRelativePoses;
+
+          let differentBones = 0;
+          let differentVertices = 0;
+          let gpuOnlyZero = 0;
+          const examples = [];
+          const cpuBone15Vertices = new Set();
+          const gpuBone15Vertices = new Set();
+          let bone15Count = 0;
+
+          for (let i = 0; i < sample.splatCount; i++) {
+            if (cpuBones[i] === 15) {
+              bone15Count++;
+              cpuBone15Vertices.add(cpuVertices[i]);
+              gpuBone15Vertices.add(gpuVertices[i]);
+            }
+            if (cpuBones[i] !== gpuBones[i]) differentBones++;
+            if (cpuVertices[i] !== gpuVertices[i]) differentVertices++;
+            if (gpuVertices[i] !== 0 || cpuVertices[i] === 0) continue;
+
+            gpuOnlyZero++;
+            if (examples.length < 5) {
+              const j = i * 3;
+              const distance = (offsets) =>
+                Math.hypot(offsets[j], offsets[j + 1], offsets[j + 2]).toFixed(
+                  4,
+                );
+              examples.push(
+                `点 ${i} · 共通の骨 ${cpuBones[i]} · 頂点 CPU ${cpuVertices[i]} / GPU 0` +
+                  ` · 距離 CPU ${distance(cpuOffsets)} / GPU ${distance(gpuOffsets)}`,
+              );
+            }
+          }
+
+          onGpuDiagnostic(`比較対象 ${sample.splatCount} 点`);
+          onGpuDiagnostic(`骨が違う ${differentBones} 点`);
+          onGpuDiagnostic(`同じ骨で頂点が違う ${differentVertices} 点`);
+          onGpuDiagnostic(`同じ骨で GPU だけ頂点 0 ${gpuOnlyZero} 点`);
+          onGpuDiagnostic(`骨 15 の ${bone15Count} 点 · 割り当て先の頂点数 CPU ${cpuBone15Vertices.size} 種 / GPU ${gpuBone15Vertices.size} 種`);
+          for (const example of examples) onGpuDiagnostic(example);
+          if (quick) return { diagnosticOnly: true };
         }
 
-        await gvrm.save(vrmPath, gsPath, boneOperations, vrmScale, fileName, savePly, !exportOnly);
+        if (!useGPU) {
+          await assignSplatsToBones(gs, pmc.capsules, capsuleBoneIndex);
+          onStage?.("vertices");
+          await assignSplatsToPoints(
+            character,
+            gs,
+            pmc.capsules,
+            capsuleBoneIndex,
+          );
+        } else {
+          await assignSplatsToBonesGL(
+            gs,
+            pmc.capsules,
+            capsuleBoneIndex,
+            onGpuDiagnostic,
+          );
+          onStage?.("vertices");
+          await assignSplatsToPointsGL(
+            character,
+            gs,
+            pmc.capsules,
+            capsuleBoneIndex,
+            false,
+            onGpuDiagnostic,
+          );
+        }
+
+        onStage?.("package");
+        await gvrm.save(
+          vrmPath,
+          gsPath,
+          boneOperations,
+          vrmScale,
+          fileName,
+          savePly,
+          !exportOnly,
+          exportOnly ? onStage : undefined,
+          exportOnly ? async (metadata) => {
+            // The quality check only needs the saved assignments.
+            gvrm.gs = metadata;
+            scene.remove(gs);
+            await gs.viewer.dispose();
+            gs = null;
+          } : undefined,
+        );
         // Export callers can reopen the result in the viewer when needed.
-        if (exportOnly) return;
+        if (exportOnly) {
+          onStage?.("packageCleanup");
+          return;
+        }
 
         // Store the new URL before cleaning up old objects
         const newGvrmUrl = gvrm.url;
@@ -1174,7 +1802,7 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
         }
 
         // Small delay to ensure cleanup is complete before reload (especially on mobile)
-        await new Promise(resolve => setTimeout(resolve, 100));
+        await new Promise((resolve) => setTimeout(resolve, 100));
 
         // Reload GVRM to refresh internal state (like debug rm&load but without expensive removeGVRM)
         await gvrm.load(newGvrmUrl, scene, camera, renderer, fileName);
@@ -1202,8 +1830,7 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
 
     let promise2 = preprocess2();
 
-    return { 'gvrm': gvrm, 'promise2': promise2 };
-
+    return { gvrm: gvrm, promise2: promise2 };
   } catch (error) {
     if (hints && !hints.retry) {
       hints.retry = 1;
@@ -1236,14 +1863,31 @@ export async function preprocess(vrmPath, gsPath, scene, camera, renderer, stage
       const el = document.getElementById("error-display");
       if (el) el.style.visibility = "hidden";
 
-      const promise1 = preprocess(vrmPath, gsPathOrig, scene, camera, renderer, stage, useGPU, nobg, nocheck, fileName, savePly, hints, { exportOnly, onPoseDiagnostic });
+      const promise1 = preprocess(
+        vrmPath,
+        gsPathOrig,
+        scene,
+        camera,
+        renderer,
+        stage,
+        useGPU,
+        nobg,
+        nocheck,
+        fileName,
+        savePly,
+        hints,
+        { exportOnly, onPoseDiagnostic, onStage, onGpuDiagnostic, poseModelType, poseInputHeight },
+      );
       return promise1;
     }
     if (exportOnly) {
       await releaseExportResources();
       throw error;
     }
-    await saveError(`Preprocessing failed: ${error.message}`, fileName || "unknown");
-    return { 'error': error.message };
+    await saveError(
+      `Preprocessing failed: ${error.message}`,
+      fileName || "unknown",
+    );
+    return { error: error.message };
   }
 }

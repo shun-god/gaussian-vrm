@@ -15,67 +15,37 @@ export class PLYParser {
     ]);
   }
 
-  async parsePLY(url, showProgress) {
-
-    let totalLength;
-
-    if (!url.endsWith('.ply')) {
-      showProgress = false;
-    }
-
-    if (showProgress) {
-      try {
-        const headResponse = await fetch(url, { method: 'HEAD' });
-        totalLength = Number(headResponse.headers.get('content-length'));
-      } catch (error) {
-        const response = await fetch(url);
-        totalLength = Number(response.headers.get('content-length'));
-      }
-    } else {
-      const response = await fetch(url);
-      totalLength = Number(response.headers.get('content-length'));
-    }
-
+  async parsePLY(url, showProgress, coordinatesOnly = false) {
     const response = await fetch(url);
-    const reader = response.body.getReader();
-    const chunks = [];
-
-    let loadedLength = 0;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      chunks.push(value);
-      loadedLength += value.length;
-
-      const loaddisplay = document.getElementById('loaddisplay');
-      if (loaddisplay) {
-        if (totalLength) {
-          const progress = (loadedLength / totalLength) * 100;
-          loaddisplay.innerHTML = `${progress.toFixed(1)}% (1/2)`;
-        } else {
-          loaddisplay.innerHTML = `${loadedLength} bytes loaded (1/2)`;
-        }
+    if (!response.ok) throw new Error(`PLY load failed (HTTP ${response.status})`);
+    const display = document.getElementById('loaddisplay');
+    let arrayBuffer;
+    if (showProgress && display && url.endsWith('.ply')) {
+      const reader = response.body.getReader();
+      const chunks = [];
+      const totalLength = Number(response.headers.get('content-length'));
+      let loaded = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.length;
+        display.textContent = totalLength
+          ? `${(loaded / totalLength * 100).toFixed(1)}% (1/2)`
+          : `${loaded} bytes loaded (1/2)`;
       }
+      const bytes = new Uint8Array(loaded);
+      let position = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, position);
+        position += chunk.length;
+      }
+      arrayBuffer = bytes.buffer;
+    } else {
+      arrayBuffer = await response.arrayBuffer();
     }
-    const loaddisplay = document.getElementById('loaddisplay');
-    if (loaddisplay) {
-      loaddisplay.innerHTML = `${(100).toFixed(1)}% (1/2)`;
-    }
-
-    const arrayBuffer = new ArrayBuffer(loadedLength);
-    const uint8View = new Uint8Array(arrayBuffer);
-
-    let offset = 0;
-    for (const chunk of chunks) {
-      uint8View.set(chunk, offset);
-      offset += chunk.length;
-    }
-
     const data = new DataView(arrayBuffer);
-    offset = 0;
-
+    let offset = 0;
     let headerText = '';
     while (true) {
       const byte = data.getUint8(offset++);
@@ -106,28 +76,20 @@ export class PLYParser {
     }, 0);
 
     const vertices = [];
-    const verticesRawData = new Uint8Array(arrayBuffer.slice(offset));
+    let propertyOffset = 0;
+    const fields = [];
+    for (const prop of this.properties) {
+      if (!coordinatesOnly || ['x', 'y', 'z'].includes(prop.name)) {
+        fields.push({ ...prop, offset: propertyOffset });
+      }
+      propertyOffset += this.propertyTypes.get(prop.type);
+    }
 
     for (let i = 0; i < this.vertexCount; i++) {
-      const vertex = {
-        rawData: verticesRawData.slice(i * vertexSize, (i + 1) * vertexSize)
-      };
-      
-      let propertyOffset = 0;
-      for (const prop of this.properties) {
-        const size = this.propertyTypes.get(prop.type);
-        let value;
-        
-        switch (prop.type) {
-          case 'float':
-            value = data.getFloat32(offset + propertyOffset, true);
-            break;
-        }
-        
-        vertex[prop.name] = value;
-        propertyOffset += size;
+      const vertex = { rawData: new Uint8Array(arrayBuffer, offset, vertexSize) };
+      for (const field of fields) {
+        vertex[field.name] = field.type === 'float' ? data.getFloat32(offset + field.offset, true) : undefined;
       }
-      
       vertices.push(vertex);
       offset += vertexSize;
 
@@ -162,20 +124,17 @@ export class PLYParser {
     const encoder = new TextEncoder();
     const headerArray = encoder.encode(headerStr);
 
-    const verticesArray = new Uint8Array(vertices.length * vertexSize);
+    const finalArray = new Uint8Array(headerArray.length + vertices.length * vertexSize);
+    finalArray.set(headerArray);
     vertices.forEach((vertex, index) => {
-      verticesArray.set(vertex.rawData, index * vertexSize);
+      finalArray.set(vertex.rawData, headerArray.length + index * vertexSize);
     });
-
-    const finalArray = new Uint8Array(headerArray.length + verticesArray.length);
-    finalArray.set(headerArray, 0);
-    finalArray.set(verticesArray, headerArray.length);
 
     return finalArray;
   }
 
   async splitPLY(plyUrl, sceneSplatIndices) {
-    const plyData = await this.parsePLY(plyUrl, false);
+    const plyData = await this.parsePLY(plyUrl, false, true);
 
     const createModifiedHeader = (vertexCount) => {
       return plyData.header.map(line => {

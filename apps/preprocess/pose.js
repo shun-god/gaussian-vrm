@@ -10,7 +10,7 @@ const AXIS_SIZE = 0.02;
 
 
 export class PoseDetector {
-  constructor(scene, camera, renderer, imgId='capturedImage', canvasId='poseCanvas', canvasId2='poseCanvas2', onDiagnostic) {
+  constructor(scene, camera, renderer, imgId='capturedImage', canvasId='poseCanvas', canvasId2='poseCanvas2', onDiagnostic, modelType = 'full', exportOnly = false, inputHeight = 720) {
     this.scene = scene;
     this.camera = camera;
     this.renderer = renderer;
@@ -18,6 +18,10 @@ export class PoseDetector {
     this.canvas = document.getElementById(canvasId);
     this.canvas2 = document.getElementById(canvasId2);
     this.onDiagnostic = onDiagnostic;
+    this.modelType = modelType;
+    this.inputHeight = inputHeight;
+    this.captureCanvas = exportOnly ? document.createElement('canvas') : null;
+    this.captureCount = 0;
     this.flagReady = false;
     this.keypointAxes = new Map();
 
@@ -142,7 +146,7 @@ export class PoseDetector {
     const detectorConfig = {
       runtime: 'tfjs',
       enableSmoothing: true,
-      modelType: 'full'
+      modelType: this.modelType
     };
     this.detector = await poseDetection.createDetector(model, detectorConfig);
     this.flagReady = true;
@@ -181,6 +185,41 @@ export class PoseDetector {
     );
   }
 
+  async detectFrame(show) {
+    const source = this.renderer.domElement;
+    const canvas = this.captureCanvas;
+    if (!canvas) return this.detect(source.toDataURL('image/png'), show);
+    if (!this.flagReady) return;
+
+    // Copy the rendered frame before yielding. Reuse its storage across all views.
+    this.updateProjectionPlane();
+    const width = Math.round(this.inputHeight * source.width / source.height);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== this.inputHeight) canvas.height = this.inputHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.globalCompositeOperation = 'copy';
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    const capture = `推定 ${++this.captureCount} 回目 · 捕捉画像 ${source.width}×${source.height} · 推定入力 ${canvas.width}×${canvas.height}`;
+    try {
+      this.onDiagnostic?.(`${capture} · estimatePoses 開始`);
+      const poses = await this.detector.estimatePoses(canvas);
+      this.onDiagnostic?.(`${capture} · estimatePoses ${poses.length} 件`);
+      if (!poses[0]) return null;
+      // BlazePose image landmarks use image pixels (depth uses the x scale).
+      const scaleX = source.width / canvas.width;
+      const scaleY = source.height / canvas.height;
+      const points = scaleX === 1 && scaleY === 1 ? poses[0].keypoints :
+        poses[0].keypoints.map(point => ({
+          ...point, x: point.x * scaleX, y: point.y * scaleY, z: point.z * scaleX
+        }));
+      if (show) this.drawSkeleton2(points, source.width, source.height);
+      return points;
+    } catch (error) {
+      this.onDiagnostic?.(`${capture} · ${error}`);
+      return null;
+    }
+  }
+
   async detect(dataURL, show=true) {
     if (!this.flagReady) return;
 
@@ -216,6 +255,7 @@ export class PoseDetector {
     const capture = `捕捉画像 ${tempImg.naturalWidth}×${tempImg.naturalHeight} · 推定入力 ${tempCanvas.width}×${tempCanvas.height}`;
     let poseCount;
     try {
+      this.onDiagnostic?.(`${capture} · estimatePoses 開始`);
       const poses = await this.detector.estimatePoses(tempCanvas);
       poseCount = poses.length;
       this.onDiagnostic?.(`${capture} · estimatePoses ${poseCount} 件`);

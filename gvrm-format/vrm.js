@@ -122,7 +122,7 @@ export class VRMCharacter {
         });
     }
 
-    async loadFBX(animationUrl = null) {
+    async loadFBX(animationUrl = null, format = 'fbx') {
         this._isLoading = true;
         if (animationUrl) this.animationUrl = animationUrl;
 
@@ -130,7 +130,15 @@ export class VRMCharacter {
             this.currentMixer = new THREE.AnimationMixer(this.currentVrm.scene);
         }
 
-        const clip = await loadMixamoAnimation(this.animationUrl, this.currentVrm, this.scale);
+        let clip;
+        try {
+            clip = format === 'vrma'
+                ? await loadVRMAnimation(this.animationUrl, this.currentVrm)
+                : await loadMixamoAnimation(this.animationUrl, this.currentVrm, this.scale);
+        } catch (error) {
+            this._isLoading = false;
+            throw error;
+        }
 
         this.previousAction = this.action;
 
@@ -192,8 +200,8 @@ export class VRMCharacter {
         }
     }
 
-    async changeFBX(url) {
-        await this.loadFBX(url);
+    async changeFBX(url, format) {
+        await this.loadFBX(url, format);
     }
 
     // can be overridden
@@ -224,6 +232,18 @@ export class VRMCharacter {
  * @param {VRM} vrm A target VRM
  * @returns {Promise<THREE.AnimationClip>} The converted AnimationClip
  */
+async function loadVRMAnimation(url, vrm) {
+    const { VRMAnimationLoaderPlugin, createVRMAnimationClip } = await import(
+        'https://cdn.jsdelivr.net/npm/@pixiv/three-vrm-animation@2.1.0/lib/three-vrm-animation.module.js'
+    );
+    const loader = new GLTFLoader();
+    loader.register(parser => new VRMAnimationLoaderPlugin(parser));
+    const gltf = await loader.loadAsync(url);
+    const animation = gltf.userData.vrmAnimations?.[0];
+    if (!animation) throw new Error('VRMA ファイルにアニメーションが見つからない。');
+    return createVRMAnimationClip(animation, vrm);
+}
+
 export function loadMixamoAnimation(url, vrm, scale) {
 
     const loader = new FBXLoader(); // A loader which loads FBX

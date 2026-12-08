@@ -11,13 +11,24 @@ import JSZip from 'jszip'
 
 
 // Shared by the loader and the mobile export quality check.
-export function isSplatHiddenOnLoad(relativePoses, boneIndex, index) {
+export function getSplatVisibilityBones(character) {
+  const { scene, humanoid } = character.currentVrm;
+  const bones = scene.children[character.skinnedMeshIndex].skeleton.bones;
+  const head = humanoid.getRawBoneNode('head');
+  const headTipIndex = bones.findIndex(bone => bone.parent === head && bone.name === 'J_Bip_C_HeadTop_End');
+  return {
+    head: headTipIndex >= 0 ? headTipIndex : bones.indexOf(head),
+    feet: ['leftFoot', 'rightFoot'].map(name => bones.indexOf(humanoid.getRawBoneNode(name))).filter(index => index >= 0)
+  };
+}
+
+export function isSplatHiddenOnLoad(relativePoses, boneIndex, index, visibilityBones) {
   const offset = index * 3;
   const distance = Math.sqrt(
     relativePoses[offset] ** 2 + relativePoses[offset + 1] ** 2 + relativePoses[offset + 2] ** 2
   );
-  if (boneIndex === 57) return distance > 0.3;  // head
-  if (boneIndex == 21 || boneIndex == 19) return distance > 0.1;  // feet
+  if (visibilityBones.head >= 0 && boneIndex === visibilityBones.head) return distance > 0.3;
+  if (visibilityBones.feet.includes(boneIndex)) return distance > 0.1;
   return distance > 0.2;
 }
 
@@ -33,7 +44,7 @@ export class GVRM extends THREE.Group {
 
   static async initVRM(vrmPath, scene, camera, renderer, modelScale, boneOperations) {
     if ( !boneOperations ) {
-      boneOperations = (await (await fetch("./assets/default.json")).json()).boneOperations;
+      boneOperations = (await (await fetch("./config/vroid-pose.json")).json()).boneOperations;
     }
     if ( !modelScale ) {
       modelScale = 1.0;
@@ -180,8 +191,9 @@ export class GVRM extends THREE.Group {
     GVRM.gsCustomizeMaterial(character, gs, renderer.capabilities.maxTextureSize);
 
     // cleanup splats that are too far from the associated bone
+    const visibilityBones = getSplatVisibilityBones(character);
     for (let i = 0; i < gvrm.gs.splatCount; i++) {
-      if (isSplatHiddenOnLoad(gvrm.gs.splatRelativePoses, gvrm.gs.splatBoneIndices[i], i)) {
+      if (isSplatHiddenOnLoad(gvrm.gs.splatRelativePoses, gvrm.gs.splatBoneIndices[i], i, visibilityBones)) {
         gvrm.gs.colors[i * 4 + 3] = 0;
       }
     }
@@ -351,9 +363,9 @@ export class GVRM extends THREE.Group {
     await GVRM.remove(this, scene);
   }
 
-  async changeFBX(url) {
+  async changeFBX(url, format) {
     // GVRMUtils.resetPose(this.character, this.boneOperations);
-    await this.character.changeFBX(url);
+    await this.character.changeFBX(url, format);
   }
 
   updatePMC() {

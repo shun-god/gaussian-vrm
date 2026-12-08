@@ -1,24 +1,21 @@
-# Instant Skinned Gaussian Avatars
+# Gaussian-VRM モバイル対応フォーク
 
-[![Project Page](https://img.shields.io/badge/Project%20Page-Open-1f6feb?style=flat-square&logo=homepage)](https://gaussian-vrm.github.io/)
-[![arXiv](https://img.shields.io/badge/arXiv-2501.12345-b31b1b?style=flat-square&logo=arxiv&logoColor=white)](https://arxiv.org/abs/2510.13978)
-[![Demo](https://img.shields.io/badge/Demo-Live-00b140?style=flat-square&logo=googlechrome&logoColor=white)](http://naruya.github.io/gaussian-vrm)
+[naruya/gaussian-vrm](https://github.com/naruya/gaussian-vrm) をベースに、スマートフォンでの GVRM 生成とアニメーション再生を改善したフォークです。
 
-<img src="https://i.gyazo.com/5f7bcfed3de6e51f98e84278f18c1897.gif" width=80%>
+- **生成** — PLY から GVRM を生成し、CPU と GPU を切り替えられます。
+- **再生** — GVRM を開いて VRMA・FBX アニメーションを再生できます。タッチ操作と FPS 表示に対応しています。
+- **起動** — `node mobile-server.js` でローカルサーバーを起動できます。詳しくは [モバイル版の使い方](./MOBILE.md) を参照してください。
 
-This is the official repository for **Instant Skinned Gaussian Avatars for Web, Mobile and VR Applications** (SUI 2025 Demo Track).<br>
+原版は SUI 2025 Demo Track の **Instant Skinned Gaussian Avatars for Web, Mobile and VR Applications** の公式実装です。[原版プロジェクト](https://gaussian-vrm.github.io/) · [原版デモ](https://naruya.github.io/gaussian-vrm/) · [論文](https://arxiv.org/abs/2510.13978)
 
-Try our online demo at https://naruya.github.io/gaussian-vrm/ <br>
-For more details, check out our project page at https://gaussian-vrm.github.io/
+モバイル対応ページで生成するには、利用できる素体 VRM と全身の PLY を用意してください。同梱の待機・歩行モーションは [CC0 の VRMA](./motions/ekza/LICENSE.md) です。以下の原版のコード例とデスクトップ向けサンプルに出てくる素材は、利用条件を確認のうえ各自で用意してください。
 
-🎉 We’ve released **sample avatars and original scan data**!  
-Check out the [Sample Avatars](#sample-avatars) section below for details.
 
 # Gaussian-VRM
 
 **Gaussian-VRM (GVRM)** is a three.js implementation of **Instant Skinned Gaussian Avatars**. GVRM is built on top of [three-vrm](https://github.com/pixiv/three-vrm) and [gaussian-splats-3d](https://github.com/mkkellogg/GaussianSplats3D). GVRM can handle avatars as standard three.js objects, allowing you to directly reuse VRM format avatar operations (such as movement and animations).
 
-**For detailed usage instructions, please check 👉 [Gaussian-VRM Examples](https://github.com/naruya/gaussian-vrm/tree/main/examples) 👈**
+**For detailed usage instructions, please check 👉 [Gaussian-VRM Examples](./examples/) 👈**
 
 ## Quick Example
 
@@ -65,7 +62,7 @@ renderer.setAnimationLoop(() => {
 ```
 
 
-**For more usage, please check 👉 [Gaussian-VRM Examples](https://github.com/naruya/gaussian-vrm/tree/main/examples) 👈**
+**For more usage, please check 👉 [Gaussian-VRM Examples](./examples/) 👈**
 
 
 ## Advanced Examples
@@ -104,7 +101,7 @@ If you would like to use animation files with the sample avatars, the easiest wa
 ## License
 
 - **Source Code**
-  This repository's source code is licensed under the [MIT License](./LICENSE).  
+  This repository's source code is licensed under the [MIT License](./LICENSE.txt).
   👉 Unlike other related research, this work does **not** use SMPL, any deep learning models,  
   or mesh optimizers with restrictive licenses — therefore, it can be released under the MIT License! 🎉🎉
 

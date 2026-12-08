@@ -59,12 +59,12 @@
     <div class="controls">
       <a class="page-link" href="./mobile-create.html">GVRM 生成ページへ</a>
       <input id="avatar-file" type="file" hidden>
-      <input id="motion-file" type="file" accept=".fbx" hidden>
+      <input id="motion-file" type="file" accept=".fbx,.vrma" hidden>
       <button id="open-avatar" disabled>GVRM / ZIP を開く</button>
-      <button id="open-motion" disabled>FBX を開く</button>
+      <button id="open-motion" disabled>FBX / VRMA を開く</button>
       <button id="playback" disabled>一時停止</button>
       <select id="motion" aria-label="内蔵アニメーション" disabled></select>
-      <button id="change-motion" disabled>内蔵 FBX に切替</button>
+      <button id="change-motion" disabled>内蔵モーションに切替</button>
     </div>
     <div id="debug" hidden>
       <button id="copy">ログをコピー</button>
@@ -88,12 +88,11 @@
     const openAvatar = byId('open-avatar');
     const openMotion = byId('open-motion');
     const changeMotion = byId('change-motion');
-    const motions = [
-      'Idle', 'Acknowledging', 'Around', 'Breathing', 'Chicken Dance', 'Dizzy Idle',
-      'Gangnam Style', 'Happy Idle', 'Jab Cross', 'Listening', 'Pointing', 'Shrugging',
-      'Walking', 'Warrior'
-    ];
-    for (const name of motions) motion.add(new Option(name, name));
+    const motions = {
+      '待機（VRMA）': 'idle.vrma',
+      '歩行（VRMA）': 'walk.vrma'
+    };
+    for (const name of Object.keys(motions)) motion.add(new Option(name, name));
 
     debug.hidden = params.get('debug') !== '1';
     function log(message) {
@@ -213,10 +212,10 @@
         }
       }
 
-      async function loadMotion(url, name) {
+      async function loadMotion(url, name, format = 'fbx') {
         if (!gvrm || lost) return;
-        report(`FBX を読み込み中 · ${name}`);
-        await gvrm.changeFBX(url);
+        report(`アニメーションを読み込み中 · ${name}`);
+        await gvrm.changeFBX(url, format);
         if (lost) return;
         gvrm.character.clock.getDelta();
         gvrm.character.currentMixer.timeScale = 1;
@@ -231,8 +230,7 @@
           gvrm = null;
           if (previous) await previous.remove(scene);
           gvrm = await GVRM.load(url, scene, camera, renderer, name);
-          await loadMotion('./assets/Idle.fbx', 'Idle');
-          motion.value = 'Idle';
+          if (!lost) report(`GVRM を読み込み済み · ${name}。再生するモーションを選んでね。`);
         });
       }
 
@@ -258,9 +256,11 @@
       }
 
       connectFile('avatar-file', openAvatar, ['.gvrm', '.zip'], loadAvatar);
-      connectFile('motion-file', openMotion, ['.fbx'], (url, name) => run(() => loadMotion(url, name)));
+      connectFile('motion-file', openMotion, ['.fbx', '.vrma'], (url, name) => run(
+        () => loadMotion(url, name, name.toLowerCase().endsWith('.vrma') ? 'vrma' : 'fbx')
+      ));
       changeMotion.onclick = () => run(() => loadMotion(
-        `./assets/${encodeURIComponent(motion.value)}.fbx`, motion.value
+        `./motions/ekza/${motions[motion.value]}`, motion.value, 'vrma'
       ));
       playback.onclick = () => {
         const mixer = gvrm.character.currentMixer;
@@ -296,8 +296,6 @@
 
       report('GVRM または ZIP ファイルを選んでね。');
       updateButtons();
-      const sample = params.get('gvrm');
-      if (/^sample[1-9]$/.test(sample)) loadAvatar(`./assets/${sample}.gvrm`, `${sample}.gvrm`);
     }
 
     try {

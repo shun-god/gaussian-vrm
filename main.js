@@ -8,6 +8,7 @@ import { TrackballControls } from 'three/addons/controls/TrackballControls.js';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { preprocess } from './apps/preprocess/preprocess.js';
 import { GVRM, GVRMUtils } from './gvrm-format/gvrm.js';
+import { openBundledBaseVrm } from './config/base-vrm.js';
 import { FPSCounter } from './apps/fps.js';
 import { setupVR } from './apps/vr.js';
 
@@ -40,7 +41,7 @@ let gsFileName, fileName;
 const localInputs = [];
 
 async function setupPathsFromUrlOrSelect() {
-  if (gvrmPath || (gsPath && vrmPath)) return;
+  if (gvrmPath || gsPath) return;
 
   const panel = document.getElementById('select-container');
   const background = document.getElementById('select-background');
@@ -56,7 +57,7 @@ async function setupPathsFromUrlOrSelect() {
     baseField.hidden = !isPly() || Boolean(vrmPath);
     const selected = input.files[0];
     const supported = selected ? /\.(ply|gvrm)$/i.test(selected.name) : Boolean(gsPath);
-    open.disabled = !supported || (isPly() && !vrmPath && !base.files[0]);
+    open.disabled = !supported;
   };
   input.addEventListener('change', update);
   base.addEventListener('change', update);
@@ -75,7 +76,7 @@ async function setupPathsFromUrlOrSelect() {
       fileName = selected.name;
     }
   }
-  if (isPly() && !vrmPath) {
+  if (isPly() && !vrmPath && base.files[0]) {
     vrmPath = URL.createObjectURL(base.files[0]);
     localInputs.push(vrmPath);
   }
@@ -279,6 +280,10 @@ async function loadFirstAvatar() {
       fileName ??= gvrmPath.split('/').pop();
       gvrm = await GVRM.load(gvrmPath, scene, camera, renderer, fileName);
     } else if (gsPath) {
+      if (!vrmPath) {
+        vrmPath = await openBundledBaseVrm();
+        localInputs.push(vrmPath);
+      }
       const sourceName = gsFileName ?? new URL(gsPath, location.href).pathname.split('/').pop();
       fileName = /\.ply$/i.test(sourceName) ? sourceName.replace(/\.ply$/i, '.gvrm') : sourceName + '.gvrm';
       const result = await preprocess(vrmPath, gsPath, scene, camera, renderer, stage, useGPU, noBG, noCheck, fileName, savePly);

@@ -53,7 +53,8 @@
       <a class="page-link" href="./mobile-viewer.html">アニメーションビューアへ</a>
     </nav>
     <input type="file" id="file" accept=".ply" hidden>
-    <label for="base-vrm">素体 VRM</label>
+    <p>同梱の素体：桜田 史利矢（腕の比率を調整・<a href="https://vroid.pixiv.help/hc/en-us/articles/360014788554-Sakurada-Fumiriya" target="_blank" rel="noopener">CC0</a>）</p>
+    <label for="base-vrm">別の素体 VRM を使う（任意）</label>
     <input type="file" id="base-vrm" accept=".vrm" disabled>
     <p id="filename">PLY ファイル未選択</p>
     <div class="actions">
@@ -84,6 +85,8 @@
     </details>
   </main>
   <script type="module">
+    import { bundledBaseVrmName, openBundledBaseVrm } from './config/base-vrm.js';
+
     const byId = (id) => document.getElementById(id);
     const status = byId('status');
     const stageDisplay = byId('stage');
@@ -178,7 +181,7 @@
         choose.disabled = Boolean(job) || lost;
         baseVrmInput.disabled = choose.disabled;
         mode.disabled = choose.disabled;
-        generate.disabled = retry.disabled = !file || !baseVrmInput.files.length || Boolean(job) || lost;
+        generate.disabled = retry.disabled = !file || Boolean(job) || lost;
       }
 
       function updateModeLabel() {
@@ -301,9 +304,9 @@
           camera.updateProjectionMatrix();
           inputURL = URL.createObjectURL(file);
           const baseVrm = baseVrmInput.files[0];
-          if (!baseVrm || !/\.vrm$/i.test(baseVrm.name)) throw new Error('素体には .vrm ファイルを選んでね。');
-          vrmURL = URL.createObjectURL(baseVrm);
-          log(`素体 VRM · ${baseVrm.name}`);
+          if (baseVrm && !/\.vrm$/i.test(baseVrm.name)) throw new Error('素体には .vrm ファイルを選んでね。');
+          log(`素体 VRM · ${baseVrm?.name ?? bundledBaseVrmName}`);
+          vrmURL = baseVrm ? URL.createObjectURL(baseVrm) : await openBundledBaseVrm();
           const poseConfigURL = './config/vroid-pose.json';
           log(`骨補正設定 · ${poseConfigURL}`);
           const result = await preprocess(vrmURL, inputURL, scene, camera, renderer,
@@ -410,7 +413,7 @@
         updateModeLabel();
         void create(false);
       };
-      status.textContent = '素体 VRM と PLY ファイルを選んでね。';
+      status.textContent = '全身の PLY ファイルを選んでね。';
       syncButtons();
     }
 

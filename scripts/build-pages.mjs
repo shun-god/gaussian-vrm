@@ -10,7 +10,8 @@ await mkdir(output);
 
 const files = [
   'mobile-create.html', 'mobile-viewer.html', 'LICENSE.txt',
-  'config/vroid-pose.json',
+  'config/base-vrm.js', 'config/vroid-pose.json',
+  'models/sakurada-fumiriya.vrm', 'models/LICENSE.md',
   'motions/ekza/idle.vrma', 'motions/ekza/walk.vrma', 'motions/ekza/LICENSE.md',
   'motions/ekza/run.vrma', 'motions/ekza/jump-start.vrma', 'motions/ekza/dance.vrma',
   ...['OrbitControls', 'TrackballControls', 'gaussian-splats-3d.module', 'tfjs-core',

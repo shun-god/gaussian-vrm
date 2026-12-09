@@ -12,6 +12,7 @@ const files = [
   'mobile-create.html', 'mobile-viewer.html', 'LICENSE.txt',
   'config/vroid-pose.json',
   'motions/ekza/idle.vrma', 'motions/ekza/walk.vrma', 'motions/ekza/LICENSE.md',
+  'motions/ekza/run.vrma', 'motions/ekza/jump-start.vrma', 'motions/ekza/dance.vrma',
   ...['OrbitControls', 'TrackballControls', 'gaussian-splats-3d.module', 'tfjs-core',
     'tfjs-converter', 'tfjs-backend-webgl', 'pose-detection'].map(name => `lib/${name}.js`)
 ];

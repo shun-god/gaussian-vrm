@@ -53,16 +53,13 @@ function createInteractivePanel(text, color) {
 /**
  * VR機能をセットアップする
  * @param {THREE.WebGLRenderer} renderer - Three.jsのレンダラー
- * @param {HTMLElement} container - コンテナ（未使用）
  * @param {THREE.Scene} scene - Three.jsのシーン
- * @param {Object} gvrm - GVRMオブジェクト
- * @param {Array} gvrmFiles - GVRMファイルのパス配列
- * @param {Array} fbxFiles - FBXファイルのパス配列
  * @param {THREE.Camera} camera - カメラ
- * @param {string} fileName - ファイル名
+ * @param {Function} getAvatar - 現在のGVRMを取得
+ * @param {Function} switchAnimation - 次のモーションに切り替え
  * @returns {Object} VRコントローラーオブジェクト
  */
-export function setupVR(renderer, container, scene, gvrm, gvrmFiles, fbxFiles, camera, fileName) {
+export function setupVR(renderer, scene, camera, getAvatar, switchAnimation) {
   renderer.xr.enabled = true;
 
   const controllerModelFactory = new XRControllerModelFactory();
@@ -107,9 +104,6 @@ export function setupVR(renderer, container, scene, gvrm, gvrmFiles, fbxFiles, c
   const raycaster = new THREE.Raycaster();
   const tempMatrix = new THREE.Matrix4();
 
-  let currentGvrmIndex = 0;
-  let currentFbxIndex = 0;
-
   // コントローラーのセレクトイベント
   async function onSelectStart(event) {
     const controller = event.target;
@@ -121,24 +115,7 @@ export function setupVR(renderer, container, scene, gvrm, gvrmFiles, fbxFiles, c
 
     const intersects = raycaster.intersectObjects([rightPanel], true);
 
-    if (intersects.length > 0) {
-      const intersectedObject = intersects[0].object;
-
-      // if (intersectedObject === leftPanel) {
-      //   // Switch Avatar
-      //   if (!gvrm || !gvrm.isReady || gvrm.character.isLoading()) return;
-      //   currentGvrmIndex = (currentGvrmIndex + 1) % gvrmFiles.length;
-      //   await gvrm.remove(scene);
-      //   await gvrm.load(gvrmFiles[currentGvrmIndex], scene, camera, renderer, fileName);
-      //   await gvrm.changeFBX(fbxFiles[currentFbxIndex]);
-      // } else
-      if (intersectedObject === rightPanel) {
-        // Switch Animation
-        if (!gvrm) return;
-        currentFbxIndex = (currentFbxIndex + 1) % fbxFiles.length;
-        await gvrm.changeFBX(fbxFiles[currentFbxIndex]);
-      }
-    }
+    if (intersects[0]?.object === rightPanel) await switchAnimation();
   }
 
   controller0.addEventListener("selectstart", onSelectStart);
@@ -148,6 +125,7 @@ export function setupVR(renderer, container, scene, gvrm, gvrmFiles, fbxFiles, c
    * パネルの位置を更新（アバターの右側に配置）
    */
   function updatePanels() {
+    const gvrm = getAvatar();
     if (!gvrm || !gvrm.character || !gvrm.character.currentVrm) return;
 
     const avatarScene = gvrm.character.currentVrm.scene;
@@ -178,10 +156,6 @@ export function setupVR(renderer, container, scene, gvrm, gvrmFiles, fbxFiles, c
   return {
     controller0,
     controller1,
-    getCurrentGvrmIndex: () => currentGvrmIndex,
-    getCurrentFbxIndex: () => currentFbxIndex,
-    setCurrentGvrmIndex: (index) => { currentGvrmIndex = index; },
-    setCurrentFbxIndex: (index) => { currentFbxIndex = index; },
     update: updatePanels
   };
 }

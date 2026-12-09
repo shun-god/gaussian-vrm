@@ -210,6 +210,8 @@ function prepareCapsuleVertexData(capsules) {
   };
 }
 
+const maxGpuBones = 256; // Bone indices are carried in an RGBA8 channel.
+
 /**
  * Assigns splats to the closest capsule by measuring distance to capsule vertices using WebGL
  * This is step 5 of the debugging process, implemented on GPU for performance
@@ -219,6 +221,9 @@ function prepareCapsuleVertexData(capsules) {
  * @returns {Promise} Promise that resolves when the operation is complete
  */
 export async function assignSplatsToBonesGL(gs, capsules, capsuleBoneIndex, onDiagnostic) {
+  if (capsuleBoneIndex.some(bone => !Number.isInteger(bone) || bone < 0 || bone >= maxGpuBones)) {
+    throw new Error('骨番号が GPU の割り当て範囲外。 [ErrorID 10]');
+  }
   console.log("Starting assignSplatsToBonesGL - Step 5 (GL): Measuring distance to capsule vertices");
   const gl = createAssignmentContext();
   
@@ -551,7 +556,7 @@ void main() {
             if (float(vi) >= vertexCount) break;
             
             float vertexIndex = getVertexIndex(boneIndex, vi);
-            vec3 vertexPosition = getSkinnedVertexPosition(int(vertexIndex));
+            vec3 vertexPosition = getSkinnedVertexPosition(int(round(vertexIndex)));
             
             // Calculate distance between splat and vertex
             float dist = distance(splatPosition, vertexPosition);
@@ -576,7 +581,8 @@ void main() {
  * @returns {Promise<Array>} Promise that resolves to an array of vertex indices
  */
 export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBoneIndex, fast = false, onDiagnostic) {
-  const skinnedMesh = character.currentVrm.scene.children[character.skinnedMeshIndex];
+  const skinnedMesh = character.skinnedMesh;
+  const meshWorld = skinnedMesh.matrixWorld;
   gs.splatVertexIndices = [];
 
   const position = skinnedMesh.geometry.getAttribute('position');
@@ -591,7 +597,7 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
   for (let i = 0; i < position.count; i++) {
     const vertex = new THREE.Vector3().fromBufferAttribute(position, i);
     const skinnedVertex = skinnedMesh.applyBoneTransform(i, vertex);
-    skinnedVertex.applyMatrix4(character.currentVrm.scene.matrixWorld);
+    skinnedVertex.applyMatrix4(meshWorld);
 
     let minDistance = Infinity;
     let bestCi = undefined;
@@ -644,13 +650,30 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
     if (i % 100 == 0) {
       let progress = (i / position.count) * 100;
       document.getElementById('loaddisplay').innerHTML = progress.toFixed(1) + '% (2/3)';
-      gs.splatMesh.updateDataTexturesFromBaseData(0, gs.splatCount - 1);
       await new Promise(resolve => setTimeout(resolve, 0));
     }
   }
 
   document.getElementById('loaddisplay').innerHTML = (100).toFixed(1) + '% (2/3)';
 
+  const pointCounts = new Map();
+  const maxVerticesPerBone = 4096; // Also the loop limit in the assignment shader.
+  for (const bone of gs.splatBoneIndices) {
+    pointCounts.set(bone, (pointCounts.get(bone) ?? 0) + 1);
+  }
+  for (const [bone, count] of pointCounts) {
+    const candidates = boneVertexIndices[bone]?.length ?? 0;
+    const name = skinnedMesh.skeleton.bones[bone]?.name ?? '不明';
+    if (!Number.isInteger(bone) || bone < 0 || bone >= maxGpuBones) {
+      throw new Error(`骨 ${bone} (${name}) は GPU の割り当て範囲外。 [ErrorID 10]`);
+    }
+    if (candidates > maxVerticesPerBone) {
+      throw new Error(`骨 ${bone} (${name}) の頂点候補 ${candidates} 件が GPU の上限 ${maxVerticesPerBone} 件を超えている。 [ErrorID 10]`);
+    }
+    if (!candidates) {
+      onDiagnostic?.(`頂点候補なし · 骨 ${bone} (${name}) · ${count} 点`);
+    }
+  }
 
 
   console.log("Starting assignSplatsToPointsGL - Finding closest vertices for splats on GPU");
@@ -661,30 +684,21 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
     const program = createAssignmentProgram(gl, vertexShaderSource2, fragmentShaderSource2);
     console.log("WebGL2 context initialized for points assignment");
     
-    // Check for float texture support and enable if necessary
     const ext = gl.getExtension('EXT_color_buffer_float');
     onDiagnostic?.(`頂点の割り当て · EXT_color_buffer_float: ${ext ? 'あり' : 'なし'}`);
     if (!ext) {
-      console.warn('EXT_color_buffer_float not supported, falling back to RGBA8');
+      throw new Error('この端末の WebGL は頂点割り当てに必要な RGBA32F 出力に対応していない。 [ErrorID 10]');
     }
     
-    // Find max bone index for texture dimensions
-    const maxBoneIndex = Math.max(...Object.keys(boneVertexIndices).map(Number));
-    console.log(`Max bone index: ${maxBoneIndex}`);
-    
-    // Create texture with bone vertex information - using smaller dimensions
-    const maxVerticesPerBone = 4096; // 1ボーンあたりの最大頂点数
-    const maxBones = 256; // Should be enough for most models
-
     // 頂点インデックスの全リストを格納するテクスチャ用データ
-    const boneVerticesData = new Float32Array(maxBones * maxVerticesPerBone * 4);
+    const boneVerticesData = new Float32Array(maxGpuBones * maxVerticesPerBone * 4);
     // 各ボーンのメタ情報を格納するテクスチャ用データ
-    const boneVertexInfoData = new Float32Array(maxBones * 4);
+    const boneVertexInfoData = new Float32Array(maxGpuBones * 4);
 
-    // 各ボーンについて頂点情報を設定
-    for (let boneIndex = 0; boneIndex <= maxBoneIndex && boneIndex < maxBones; boneIndex++) {
+    // Only populate rows referenced by splats. Their capacity was checked above.
+    for (const boneIndex of pointCounts.keys()) {
       const vertexIndices = boneVertexIndices[boneIndex] || [];
-      const vertexCount = Math.min(vertexIndices.length, maxVerticesPerBone);
+      const vertexCount = vertexIndices.length;
 
       // ボーンのメタ情報：頂点数を格納
       boneVertexInfoData[boneIndex * 4 + 0] = vertexCount / maxVerticesPerBone; // 正規化された頂点数
@@ -719,7 +733,7 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
     for (let i = 0; i < vertexCount; i++) {
       const vertex = new THREE.Vector3().fromBufferAttribute(position, i);
       const skinnedVertex = skinnedMesh.applyBoneTransform(i, vertex);
-      skinnedVertex.applyMatrix4(character.currentVrm.scene.matrixWorld);
+      skinnedVertex.applyMatrix4(meshWorld);
       
       const normalizedX = (skinnedVertex.x + 1.0) / 2.0;
       const normalizedY = (skinnedVertex.y + 1.0) / 2.0;
@@ -732,8 +746,8 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
     }
 
 
-    const boneVertexInfoTexture = createWebGLTexture(gl, boneVertexInfoData, maxBones, 1, true);
-    const boneVerticesTexture = createWebGLTexture(gl, boneVerticesData, maxVerticesPerBone, maxBones, true);
+    const boneVertexInfoTexture = createWebGLTexture(gl, boneVertexInfoData, maxGpuBones, 1, true);
+    const boneVerticesTexture = createWebGLTexture(gl, boneVerticesData, maxVerticesPerBone, maxGpuBones, true);
     const skinnedVerticesTexture = createWebGLTexture(gl, skinnedVerticesData, vertexWidth, vertexHeight, true);
     const threeTexture = createSplatPositionTexture(gs.centers0, gs.splatCount, gl.getParameter(gl.MAX_TEXTURE_SIZE));
     const splatPositionsTexture = threeTextureToWebGLTexture(gl, threeTexture);
@@ -756,7 +770,7 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
     // Max batch size
     const batchSize = 1024;
     
-    // Create framebuffer for results - using RGBA8 if float textures aren't supported
+    // The assignment shader stores a normalized vertex index in RGBA32F.
     const resultTexture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, resultTexture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -785,12 +799,11 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
     const frameBufferStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
     onDiagnostic?.(`頂点の割り当て · RGBA32F framebuffer: 0x${frameBufferStatus.toString(16)}${frameBufferStatus === gl.FRAMEBUFFER_COMPLETE ? ' (COMPLETE)' : ''}`);
     if (frameBufferStatus !== gl.FRAMEBUFFER_COMPLETE) {
-      console.error('Framebuffer status:', frameBufferStatus);
+      throw new Error(`頂点割り当て用 framebuffer を作成できない（0x${frameBufferStatus.toString(16)}）。 [ErrorID 10]`);
     }
     
-    // Buffer for reading results - determine if we're using float or byte
-    const isFloatBuffer = gl.getParameter(gl.MAX_COLOR_ATTACHMENTS) && ext;
-    const resultBuffer = isFloatBuffer ? new Float32Array(batchSize * 4) : new Uint8Array(batchSize * 4);
+    const resultBuffer = new Float32Array(batchSize * 4);
+    const zeroCounts = new Map();
 
     // Process all splats in batches
     for (let offset = 0; offset < gs.splatCount; offset += batchSize) {
@@ -852,15 +865,24 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
       gl.drawArrays(gl.TRIANGLES, 0, 6);
       
       // Read back the results
-      gl.readPixels(0, 0, currentBatchSize, 1, gl.RGBA, isFloatBuffer ? gl.FLOAT : gl.UNSIGNED_BYTE, resultBuffer);
+      gl.readPixels(0, 0, currentBatchSize, 1, gl.RGBA, gl.FLOAT, resultBuffer);
+      const readError = gl.getError();
+      if (readError !== gl.NO_ERROR) {
+        throw new Error(`GPU の頂点割り当て結果を読み込めない（0x${readError.toString(16)}）。 [ErrorID 10]`);
+      }
       
 
 
       for (let i = 0; i < currentBatchSize; i++) {
-        let resultVertexIndex = Math.round(resultBuffer[i * 4 + 0] * 65535.0);
-
-        const vertexIndex = resultVertexIndex;
+        const vertexIndex = Math.round(resultBuffer[i * 4] * 65535);
+        if (!Number.isInteger(vertexIndex) || vertexIndex < 0 || vertexIndex >= vertexCount) {
+          throw new Error(`GPU が範囲外の頂点番号を返した（点 ${offset + i}）。 [ErrorID 10]`);
+        }
         gs.splatVertexIndices.push(vertexIndex);
+        if (vertexIndex === 0) {
+          const bone = gs.splatBoneIndices[offset + i];
+          zeroCounts.set(bone, (zeroCounts.get(bone) ?? 0) + 1);
+        }
       }
       
       // Clean up resources
@@ -868,6 +890,10 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
     }
     
     // Cleanup WebGL resources
+    for (const [bone, count] of [...zeroCounts].sort((a, b) => b[1] - a[1]).slice(0, 5)) {
+      const name = skinnedMesh.skeleton.bones[bone]?.name ?? '不明';
+      onDiagnostic?.(`GPU 頂点 0 · 骨 ${bone} (${name}) · ${count}/${pointCounts.get(bone)} 点 · 頂点候補 ${boneVertexIndices[bone]?.length ?? 0}`);
+    }
     gl.deleteTexture(splatBoneIndicesTexture);
     gl.deleteTexture(boneVertexInfoTexture);
     gl.deleteTexture(boneVerticesTexture);
@@ -883,6 +909,7 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
 
 
     gs.splatRelativePoses = [];
+    const worldToMesh = meshWorld.clone().invert();
     for (let i = 0; i < gs.splatCount; i++) {
       const vertexIndex = gs.splatVertexIndices[i];
       let vertex = new THREE.Vector3().fromBufferAttribute(position, vertexIndex);
@@ -891,7 +918,7 @@ export async function assignSplatsToPointsGL(character, gs, capsules, capsuleBon
       let center0 = new THREE.Vector3(gs.centers0[i * 3 + 0], gs.centers0[i * 3 + 1], gs.centers0[i * 3 + 2]);
       center0.applyMatrix4(gs.viewer.splatMesh.scenes[0].matrixWorld);
       center0.applyMatrix4(gs.matrixWorld);  // TODO: 要らない気がする
-      center0.applyMatrix4(new THREE.Matrix4().copy(character.currentVrm.scene.matrixWorld).invert());
+      center0.applyMatrix4(worldToMesh);
 
       let relativePos = new THREE.Vector3().subVectors(center0, vertex);
       gs.splatRelativePoses.push(relativePos.x, relativePos.y, relativePos.z);

@@ -2,7 +2,7 @@
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
 import * as THREE from "three";
-import { GVRM } from "../../gvrm-format/gvrm.js";
+import { GVRM, validateSplatAssignments } from "../../gvrm-format/gvrm.js";
 import { PLYParser } from "../../gvrm-format/ply.js";
 import * as GVRMUtils from "../../gvrm-format/utils.js";
 import { PoseDetector } from "./pose.js";
@@ -12,6 +12,7 @@ import {
   assignSplatsToPointsGL,
 } from "./preprocess_gl.js";
 import { finalCheck } from "./check.js";
+import { captureArmRays, fitArmPositions } from "./fit-arms.js";
 
 async function assignSplatsToBones(
   gs,
@@ -112,11 +113,14 @@ async function assignSplatsToPoints(
   fast = false,
 ) {
   const skinnedMesh =
-    character.currentVrm.scene.children[character.skinnedMeshIndex];
+    character.skinnedMesh;
   gs.splatVertexIndices = [];
 
   const position = skinnedMesh.geometry.getAttribute("position");
   const boneVertexIndices = {};
+  const localVertices = [];
+  const worldVertices = [];
+  const meshWorld = skinnedMesh.matrixWorld;
 
   Object.values(capsuleBoneIndex).forEach((value) => {
     boneVertexIndices[value] = [];
@@ -126,8 +130,9 @@ async function assignSplatsToPoints(
   // splatBoneIndices に含まれる bone の頂点だけ使う
   for (let i = 0; i < position.count; i++) {
     const vertex = new THREE.Vector3().fromBufferAttribute(position, i);
-    const skinnedVertex = skinnedMesh.applyBoneTransform(i, vertex);
-    skinnedVertex.applyMatrix4(character.currentVrm.scene.matrixWorld);
+    localVertices.push(skinnedMesh.applyBoneTransform(i, vertex));
+    const skinnedVertex = vertex.clone().applyMatrix4(meshWorld);
+    worldVertices.push(skinnedVertex);
 
     let minDistance = Infinity;
     let bestCi = undefined;
@@ -180,7 +185,6 @@ async function assignSplatsToPoints(
       let progress = (i / position.count) * 100;
       document.getElementById("loaddisplay").innerHTML =
         progress.toFixed(1) + "% (2/3)";
-      gs.splatMesh.updateDataTexturesFromBaseData(0, gs.splatCount - 1);
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
@@ -193,33 +197,25 @@ async function assignSplatsToPoints(
   // });
 
   // 各 splat について、それが所属している bone を取得し、その bone にアサインされた vertices の中から一番近いものを探す。
+  const targetPoint = new THREE.Vector3();
+  const splatWorld = gs.viewer.splatMesh.scenes[0].matrixWorld;
   for (let i = 0; i < gs.splatCount; i++) {
-    let targetPoint = new THREE.Vector3(
-      gs.centers0[i * 3 + 0],
-      gs.centers0[i * 3 + 1],
-      gs.centers0[i * 3 + 2],
-    );
-    targetPoint.applyMatrix4(gs.viewer.splatMesh.scenes[0].matrixWorld);
+    targetPoint.fromArray(gs.centers0, i * 3).applyMatrix4(splatWorld);
 
     let minDistance = Infinity;
     let bestVi = 0;
 
     let boneIndex = gs.splatBoneIndices[i];
-    let vertexIndices = boneVertexIndices[boneIndex];
+    const vertexIndices = boneVertexIndices[boneIndex];
+    if (!vertexIndices?.length) {
+      throw new Error(`生成不良。骨 ${boneIndex} に割り当て可能な頂点がない。 [ErrorID 7]`);
+    }
 
     // fast なら3, not fast なら1
     let skip = fast ? 3 : 1;
     for (let vi = 0; vi < vertexIndices.length; vi += skip) {
-      // CHANGED
       const vertexIndex = vertexIndices[vi];
-      const vertex = new THREE.Vector3().fromBufferAttribute(
-        position,
-        vertexIndex,
-      );
-      const skinnedVertex = skinnedMesh.applyBoneTransform(vertexIndex, vertex);
-      skinnedVertex.applyMatrix4(character.currentVrm.scene.matrixWorld);
-
-      let distance = skinnedVertex.distanceTo(targetPoint);
+      const distance = worldVertices[vertexIndex].distanceToSquared(targetPoint);
 
       if (distance < minDistance) {
         minDistance = distance;
@@ -240,30 +236,18 @@ async function assignSplatsToPoints(
       let progress = (i / gs.splatCount) * 100;
       document.getElementById("loaddisplay").innerHTML =
         progress.toFixed(1) + "% (3/3)";
-      gs.splatMesh.updateDataTexturesFromBaseData(0, gs.splatCount - 1);
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
 
   gs.splatRelativePoses = [];
+  const worldToMesh = meshWorld.clone().invert();
+  const center = new THREE.Vector3();
   for (let i = 0; i < gs.splatCount; i++) {
     const vertexIndex = gs.splatVertexIndices[i];
-    let vertex = new THREE.Vector3().fromBufferAttribute(position, vertexIndex);
-    vertex = skinnedMesh.applyBoneTransform(vertexIndex, vertex);
-
-    let center0 = new THREE.Vector3(
-      gs.centers0[i * 3 + 0],
-      gs.centers0[i * 3 + 1],
-      gs.centers0[i * 3 + 2],
-    );
-    center0.applyMatrix4(gs.viewer.splatMesh.scenes[0].matrixWorld);
-    center0.applyMatrix4(gs.matrixWorld); // TODO: 要らない気がする
-    center0.applyMatrix4(
-      new THREE.Matrix4().copy(character.currentVrm.scene.matrixWorld).invert(),
-    );
-
-    let relativePos = new THREE.Vector3().subVectors(center0, vertex);
-    gs.splatRelativePoses.push(relativePos.x, relativePos.y, relativePos.z);
+    center.fromArray(gs.centers0, i * 3).applyMatrix4(splatWorld)
+      .applyMatrix4(gs.matrixWorld).applyMatrix4(worldToMesh).sub(localVertices[vertexIndex]);
+    gs.splatRelativePoses.push(center.x, center.y, center.z);
   }
 
   document.getElementById("loaddisplay").innerHTML =
@@ -937,7 +921,7 @@ export async function preprocess(
   fileName = null,
   savePly = false,
   hints = null,
-  { exportOnly = false, onPoseDiagnostic, onStage, onGpuDiagnostic, poseModelType = 'full', poseInputHeight = 720, poseConfigURL = './config/vroid-pose.json' } = {},
+  { exportOnly = false, fitArms = false, onPoseDiagnostic, onStage, onGpuDiagnostic, onValidate, poseModelType = 'full', poseInputHeight = 720, poseConfigURL = './config/vroid-pose.json' } = {},
 ) {
   let gs,
     character,
@@ -1108,6 +1092,7 @@ export async function preprocess(
         renderer,
         vrmScale,
         initialBoneOperations,
+        { prepareArmFit: fitArms && stage < 2 },
       );
     } catch (error) {
       console.error(`Error loading main GS or VRM: ${error.message}`);
@@ -1131,6 +1116,7 @@ export async function preprocess(
           renderer,
           vrmScale,
           initialBoneOperations,
+          { prepareArmFit: fitArms },
         );
         character.currentVrm.scene.position.z = 0.02;
 
@@ -1351,9 +1337,13 @@ export async function preprocess(
     if (stage < 2) {
       try {
         const rotations = Object.fromEntries(boneOperations.map(({ boneName, rotation }) => [boneName, rotation]));
+        const armViews = {};
+        const recordArmView = (view, points) => {
+          if (fitArms) armViews[view] = captureArmRays(points, camera, renderer.domElement);
+        };
 
         // front camera
-        await moveCameraAndDetect_(
+        const frontPoints = await moveCameraAndDetect_(
           camera,
           scene,
           renderer,
@@ -1363,6 +1353,7 @@ export async function preprocess(
           1.0,
           true,
         );
+        recordArmView(0, frontPoints);
         {
           // "left_shoulder" and "left_wrist"
           const point11 = poseDetector.keypointAxes.get(11).position;
@@ -1471,7 +1462,7 @@ export async function preprocess(
         }
 
         // smooth camera move
-        await moveCameraAndDetect_(
+        const rightOblique = await moveCameraAndDetect_(
           camera,
           scene,
           renderer,
@@ -1481,6 +1472,7 @@ export async function preprocess(
           1.5,
           true,
         );
+        recordArmView(-1, rightOblique);
 
         // right camera
         await moveCameraAndDetect_(
@@ -1529,7 +1521,7 @@ export async function preprocess(
           1.5,
           true,
         );
-        await moveCameraAndDetect_(
+        const leftOblique = await moveCameraAndDetect_(
           camera,
           scene,
           renderer,
@@ -1539,6 +1531,7 @@ export async function preprocess(
           1.5,
           true,
         );
+        recordArmView(1, leftOblique);
 
         // left camera
         await moveCameraAndDetect_(
@@ -1583,6 +1576,14 @@ export async function preprocess(
         });
 
         GVRMUtils.resetPose(character, boneOperations);
+        if (fitArms) {
+          fitArmPositions(character, boneOperations, armViews, onPoseDiagnostic);
+          if (boneOperations.some(op => op.fitPosition)) {
+            GVRM.applyArmFitBinding(character, true);
+            GVRM.captureBindingPose(character);
+          }
+          character.armFitBinding = null;
+        }
         // TODO: refactor (merge with the above)
         character.currentVrm.scene.updateMatrixWorld(true);
       } catch (error) {
@@ -1767,6 +1768,9 @@ export async function preprocess(
           );
         }
 
+        validateSplatAssignments(gs, gs.splatCount, character.skinnedMesh);
+        gvrm.splatOffsetSpace = "mesh";
+        onValidate?.(gs, character);
         onStage?.("package");
         await gvrm.save(
           vrmPath,
@@ -1794,18 +1798,7 @@ export async function preprocess(
         // Store the new URL before cleaning up old objects
         const newGvrmUrl = gvrm.url;
 
-        // Remove old PMC and GS before reload (equivalent to key parts of removeGVRM)
-        if (gvrm.pmc) {
-          GVRMUtils.removePMC(scene, gvrm.pmc);
-        }
-        if (gvrm.gs) {
-          await gvrm.gs.viewer.dispose();
-        }
-
-        // Small delay to ensure cleanup is complete before reload (especially on mobile)
-        await new Promise((resolve) => setTimeout(resolve, 100));
-
-        // Reload GVRM to refresh internal state (like debug rm&load but without expensive removeGVRM)
+        await gvrm.remove(scene);
         await gvrm.load(newGvrmUrl, scene, camera, renderer, fileName);
 
         if (stage < 1 && circle) {
@@ -1877,7 +1870,7 @@ export async function preprocess(
         fileName,
         savePly,
         hints,
-        { exportOnly, onPoseDiagnostic, onStage, onGpuDiagnostic, poseModelType, poseInputHeight, poseConfigURL },
+        { exportOnly, fitArms, onPoseDiagnostic, onStage, onGpuDiagnostic, onValidate, poseModelType, poseInputHeight, poseConfigURL },
       );
       return promise1;
     }

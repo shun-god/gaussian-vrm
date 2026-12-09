@@ -3,6 +3,7 @@
 
 
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as GVRMUtils from './utils.js';
 import { VRMCharacter } from './vrm.js';
 import { GaussianSplatting } from './gs.js';
@@ -11,22 +12,126 @@ import JSZip from 'jszip'
 
 
 // Shared by the loader and the mobile export quality check.
-export function getSplatVisibilityBones(character) {
-  const { scene, humanoid } = character.currentVrm;
-  const bones = scene.children[character.skinnedMeshIndex].skeleton.bones;
+export function getSplatVisibilityBones(character, splatOffsetSpace) {
+  const { humanoid } = character.currentVrm;
+  const { skinnedMesh } = character;
+  const bones = skinnedMesh.skeleton.bones;
   const head = humanoid.getRawBoneNode('head');
   const headTipIndex = bones.findIndex(bone => bone.parent === head && bone.name === 'J_Bip_C_HeadTop_End');
+  // Keep the visibility thresholds in VRM-root units, even for scaled meshes.
+  const rootFromMesh = splatOffsetSpace === 'mesh'
+    ? new THREE.Matrix3().setFromMatrix4(
+      character.currentVrm.scene.matrixWorld.clone().invert().multiply(skinnedMesh.matrixWorld),
+    ).elements
+    : null;
   return {
     head: headTipIndex >= 0 ? headTipIndex : bones.indexOf(head),
-    feet: ['leftFoot', 'rightFoot'].map(name => bones.indexOf(humanoid.getRawBoneNode(name))).filter(index => index >= 0)
+    feet: ['leftFoot', 'rightFoot'].map(name => bones.indexOf(humanoid.getRawBoneNode(name))).filter(index => index >= 0),
+    rootFromMesh
   };
+}
+
+function createBindingMesh(source, geometry) {
+  const bindingMesh = new THREE.SkinnedMesh(geometry, new THREE.MeshBasicMaterial());
+  bindingMesh.userData.gvrmBindingMesh = true;
+  bindingMesh.visible = false;
+  bindingMesh.position.copy(source.position);
+  bindingMesh.quaternion.copy(source.quaternion);
+  bindingMesh.scale.copy(source.scale);
+  source.parent.add(bindingMesh);
+  bindingMesh.bind(source.skeleton, source.bindMatrix);
+  return bindingMesh;
+}
+
+function findBodyMesh(scene) {
+  const body = scene.getObjectByName('Body');
+  if (body?.isSkinnedMesh) return body;
+  if (!body) {
+    const avatarBody = scene.getObjectByName('AvatarBody');
+    if (avatarBody?.isSkinnedMesh) {
+      const parts = ['AvatarBody', 'AvatarHead', 'outfit_bottom', 'outfit_shoes', 'outfit_top']
+        .map(name => scene.getObjectByName(name)).filter(Boolean);
+      if (!parts.every(part => part.isSkinnedMesh && part.geometry.index &&
+        part.matrixWorld.equals(avatarBody.matrixWorld) && part.bindMatrix.equals(avatarBody.bindMatrix) &&
+        part.skeleton.bones.length === avatarBody.skeleton.bones.length &&
+        part.skeleton.bones.every((bone, index) => bone === avatarBody.skeleton.bones[index]))) {
+        throw new Error('AvatarBody と頭・衣装で骨格または変換が一致しない。');
+      }
+      const geometries = parts.map(part => {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setIndex(part.geometry.index);
+        for (const name of ['position', 'normal', 'skinIndex', 'skinWeight']) {
+          geometry.setAttribute(name, part.geometry.getAttribute(name));
+        }
+        return geometry;
+      });
+      const geometry = mergeGeometries(geometries);
+      if (!geometry) throw new Error('AvatarBody と頭・衣装の頂点形式が一致しない。');
+      return createBindingMesh(avatarBody, geometry);
+    }
+    const legacyMesh = scene.children[scene.children.length > 4 ? 2 : 1];
+    if (legacyMesh?.isSkinnedMesh) return legacyMesh;
+    throw new Error('素体 VRM の体メッシュが見つからない。');
+  }
+
+  const meshes = [];
+  body.traverse(node => { if (node.isSkinnedMesh) meshes.push(node); });
+  const [mesh] = meshes;
+  if (!mesh) throw new Error('Body にスキニング済みのメッシュが見つからない。');
+  if (meshes.length === 1) return mesh;
+
+  // VRoid can split materials into primitives sharing the same vertex table.
+  // Join only their triangle indices so GVRM vertex numbers stay stable.
+  const attributes = ['position', 'skinIndex', 'skinWeight'];
+  if (!meshes.every(part => part.geometry.index && attributes.every(
+    name => part.geometry.getAttribute(name) === mesh.geometry.getAttribute(name)
+  ))) {
+    throw new Error('Body が別々の頂点データを持つ複数のメッシュに分かれている。');
+  }
+  const indices = new Uint32Array(meshes.reduce((size, part) => size + part.geometry.index.count, 0));
+  let offset = 0;
+  for (const part of meshes) {
+    indices.set(part.geometry.index.array, offset);
+    offset += part.geometry.index.count;
+  }
+  const geometry = new THREE.BufferGeometry();
+  for (const name of attributes) geometry.setAttribute(name, mesh.geometry.getAttribute(name));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  return createBindingMesh(mesh, geometry);
+}
+
+export function validateSplatAssignments(data, count, mesh) {
+  const { splatVertexIndices: vertices, splatBoneIndices: bones, splatRelativePoses: poses } = data;
+  if (!Number.isSafeInteger(count) || count <= 0 || vertices?.length !== count ||
+      bones?.length !== count || poses?.length !== count * 3) {
+    throw new Error('生成不良。点の割り当てデータの件数が一致しない。 [ErrorID 7]');
+  }
+  const vertexCount = mesh.geometry.getAttribute('position').count;
+  const boneCount = mesh.skeleton.bones.length;
+  for (let i = 0; i < count; i++) {
+    const vertex = vertices[i];
+    const bone = bones[i];
+    const offset = i * 3;
+    if (!Number.isInteger(vertex) || vertex < 0 || vertex >= vertexCount ||
+        !Number.isInteger(bone) || bone < 0 || bone >= boneCount ||
+        !Number.isFinite(poses[offset]) || !Number.isFinite(poses[offset + 1]) ||
+        !Number.isFinite(poses[offset + 2])) {
+      throw new Error(`生成不良。点 ${i} の頂点・骨番号または相対座標が不正。 [ErrorID 7]`);
+    }
+  }
 }
 
 export function isSplatHiddenOnLoad(relativePoses, boneIndex, index, visibilityBones) {
   const offset = index * 3;
-  const distance = Math.sqrt(
-    relativePoses[offset] ** 2 + relativePoses[offset + 1] ** 2 + relativePoses[offset + 2] ** 2
-  );
+  const x = relativePoses[offset];
+  const y = relativePoses[offset + 1];
+  const z = relativePoses[offset + 2];
+  const m = visibilityBones.rootFromMesh;
+  const distance = m ? Math.sqrt(
+    (m[0] * x + m[3] * y + m[6] * z) ** 2 +
+    (m[1] * x + m[4] * y + m[7] * z) ** 2 +
+    (m[2] * x + m[5] * y + m[8] * z) ** 2
+  ) : Math.sqrt(x ** 2 + y ** 2 + z ** 2);
   if (visibilityBones.head >= 0 && boneIndex === visibilityBones.head) return distance > 0.3;
   if (visibilityBones.feet.includes(boneIndex)) return distance > 0.1;
   return distance > 0.2;
@@ -42,7 +147,7 @@ export class GVRM extends THREE.Group {
     this.t = 0;
   }
 
-  static async initVRM(vrmPath, scene, camera, renderer, modelScale, boneOperations) {
+  static async initVRM(vrmPath, scene, camera, renderer, modelScale, boneOperations, { prepareArmFit = false, vrmPosition } = {}) {
     if ( !boneOperations ) {
       boneOperations = (await (await fetch("./config/vroid-pose.json")).json()).boneOperations;
     }
@@ -52,39 +157,77 @@ export class GVRM extends THREE.Group {
     const character = new VRMCharacter(scene, vrmPath, '', modelScale, true);
     await character.loadingPromise;
 
-    character.skinnedMeshIndex = 1;
-    character.faceIndex = undefined;
-    if (character.currentVrm.scene.children.length > 4) {
-      character.skinnedMeshIndex = 2;
-      character.faceIndex = 1;
+    try {
+      const vrmScene = character.currentVrm.scene;
+      if (vrmPosition) {
+        vrmScene.position.fromArray(vrmPosition);
+        vrmScene.position0.copy(vrmScene.position);
+      }
+      vrmScene.updateMatrixWorld(true);
+      const skinnedMesh = character.skinnedMesh = findBodyMesh(vrmScene);
+      character.skeletonRoot = vrmScene.getObjectByName('Root')?.children.find(node => node.isBone) ??
+        skinnedMesh.skeleton.bones.find(bone => !bone.parent?.isBone);
+      if (!character.skeletonRoot) throw new Error('素体 VRM の骨格ルートが見つからない。');
+
+      GVRMUtils.visualizeVRM(character, false);
+
+      GVRMUtils.setPose(character, boneOperations);
+
+      // character.currentVrm.scene.updateMatrixWorld(true);
+      skinnedMesh.skeleton.update();
+      skinnedMesh.skeleton.computeBoneTexture();
+      skinnedMesh.geometry.computeVertexNormals();
+
+      if (vrmScene.getObjectByName('Face') || vrmScene.children[2] === skinnedMesh || skinnedMesh.userData.gvrmBindingMesh) {
+        const headNode = character.currentVrm.humanoid.getRawBoneNode('head');
+        const headTopEndNode = new THREE.Bone();
+        headTopEndNode.name = "J_Bip_C_HeadTop_End";
+        headTopEndNode.position.set(0, 0.2, -0.05);
+        headTopEndNode.updateMatrixWorld(true);
+        headNode.add(headTopEndNode);
+        const bones = [...skinnedMesh.skeleton.bones, headTopEndNode];
+        const fitted = boneOperations.some(op => op.fitPosition);
+        if (fitted || prepareArmFit) {
+          // Preserve the VRM inverse binds so the geometry follows the fitted joints.
+          // Rebinding at the fitted pose would leave the vertices in their rest pose.
+          headTopEndNode.updateWorldMatrix(true, false);
+          const inverses = [...skinnedMesh.skeleton.boneInverses, headTopEndNode.matrixWorld.clone().invert()];
+          character.armFitBinding = {
+            skeleton: new THREE.Skeleton(bones, inverses),
+            matrix: skinnedMesh.bindMatrix.clone(),
+          };
+        }
+        if (!fitted) skinnedMesh.bind(new THREE.Skeleton(bones), skinnedMesh.matrixWorld);
+      }
+      if (boneOperations.some(op => op.fitPosition)) GVRM.applyArmFitBinding(character);
+      // call renderer.render after skinnedMesh.bind (?)
+      renderer.render(scene, camera);  // ???
+
+      GVRM.captureBindingPose(character);
+      return character;
+    } catch (error) {
+      await character.leave(scene);
+      throw error;
     }
+  }
 
-    const skinnedMesh = character.currentVrm.scene.children[character.skinnedMeshIndex];
+  static applyArmFitBinding(character, replaceLegacyBinding = false) {
+    const binding = character.armFitBinding;
+    if (binding) {
+      const { skinnedMesh } = character;
+      const previous = skinnedMesh.skeleton;
+      skinnedMesh.bind(binding.skeleton, binding.matrix);
+      // The old skeleton was created above for this mesh alone.
+      if (replaceLegacyBinding) previous.dispose();
+      character.armFitBinding = null;
+    }
+  }
 
-    GVRMUtils.visualizeVRM(character, false);
-
-    GVRMUtils.setPose(character, boneOperations);
-
-    // character.currentVrm.scene.updateMatrixWorld(true);
+  static captureBindingPose(character) {
+    const { skinnedMesh } = character;
+    character.currentVrm.scene.updateMatrixWorld(true);
     skinnedMesh.skeleton.update();
-    skinnedMesh.skeleton.computeBoneTexture();
-    skinnedMesh.geometry.computeVertexNormals();
-
-    if (character.skinnedMeshIndex === 2) {
-      const headNode = character.currentVrm.humanoid.getRawBoneNode('head');
-      const headTopEndNode = new THREE.Bone();
-      headTopEndNode.name = "J_Bip_C_HeadTop_End";
-      headTopEndNode.position.set(0, 0.2, -0.05);
-      headTopEndNode.updateMatrixWorld(true);
-      headNode.add(headTopEndNode);
-      skinnedMesh.skeleton.bones.push(headTopEndNode);
-      skinnedMesh.bind(new THREE.Skeleton(skinnedMesh.skeleton.bones), skinnedMesh.matrixWorld);
-    }
-    // call renderer.render after skinnedMesh.bind (?)
-    renderer.render(scene, camera);  // ???
-
-    // do not use .clone(), texture.image will be shared unexpectedly
-    // const boneTexture0 = skinnedMesh.skeleton.boneTexture.clone();
+    if (!skinnedMesh.skeleton.boneTexture) skinnedMesh.skeleton.computeBoneTexture();
     skinnedMesh.bindMatrix0 = skinnedMesh.bindMatrix.clone();
     skinnedMesh.bindMatrixInverse0 = skinnedMesh.bindMatrixInverse.clone();
 
@@ -93,10 +236,10 @@ export class GVRM extends THREE.Group {
     const format = skinnedMesh.skeleton.boneTexture.format;
     const type = skinnedMesh.skeleton.boneTexture.type;
     const dataCopy = skinnedMesh.skeleton.boneTexture.image.data.slice();
+    skinnedMesh.boneTexture0?.dispose();
     skinnedMesh.boneTexture0 = new THREE.DataTexture(dataCopy, widthtex, heighttex, format, type);
     skinnedMesh.boneTexture0.needsUpdate = true;
 
-    return character;
   }
 
 
@@ -104,19 +247,23 @@ export class GVRM extends THREE.Group {
     const gs = await new GaussianSplatting(gsPath, 1, gsPosition, gsQuaternion);
 
     await gs.loadingPromise;  // TODO: refactor
+    try {
+      gs.splatMesh = gs.viewer.splatMesh;
+      gs.centers = gs.splatMesh.splatDataTextures.baseData.centers;
+      gs.colors = gs.splatMesh.splatDataTextures.baseData.colors;
+      gs.covariances = gs.splatMesh.splatDataTextures.baseData.covariances;
+      gs.splatCount = gs.splatMesh.geometry.attributes.splatIndex.array.length;
+
+      gs.centers0 = new Float32Array(gs.centers);
+      gs.colors0 = new Float32Array(gs.colors);
+      gs.covariances0 = new Float32Array(gs.covariances);
+      gs.splatMesh.updateDataTexturesFromBaseData(0, gs.splatCount - 1);
+    } catch (error) {
+      await gs.viewer.dispose().catch(cleanupError => console.warn(cleanupError));
+      throw error;
+    }
+
     scene.add(gs);
-
-    gs.splatMesh = gs.viewer.splatMesh;
-    gs.centers = gs.splatMesh.splatDataTextures.baseData.centers;
-    gs.colors = gs.splatMesh.splatDataTextures.baseData.colors;
-    gs.covariances = gs.splatMesh.splatDataTextures.baseData.covariances;
-    gs.splatCount = gs.splatMesh.geometry.attributes.splatIndex.array.length;
-
-    gs.centers0 = new Float32Array(gs.centers);
-    gs.colors0 = new Float32Array(gs.colors);
-    gs.covariances0 = new Float32Array(gs.covariances);
-    gs.splatMesh.updateDataTexturesFromBaseData(0, gs.splatCount - 1);
-
     return gs;
   }
 
@@ -146,91 +293,103 @@ export class GVRM extends THREE.Group {
       extraData.splatRelativePoses = extraData.relativePoses;
     }
 
-    const vrmUrl = URL.createObjectURL(vrmBlob);
-    let character;
+    const gvrm = new GVRM(null, null);
     try {
-      character = await GVRM.initVRM(vrmUrl, scene, camera, renderer, modelScale, boneOperations);
-    } finally {
-      URL.revokeObjectURL(vrmUrl);
-    }
-
-    // dynamic sort (choose one splat sort)
-    const { sceneSplatIndices, boneSceneMap } = GVRM.sortSplatsByBones(extraData);
-    // const { sceneSplatIndices, vertexSceneMap } = GVRM.sortSplatsByVertices(extraData);
-    const parser = new PLYParser();
-    const plyUrl = URL.createObjectURL(plyBlob);
-    let sceneUrls;
-    try {
-      sceneUrls = await parser.splitPLY(plyUrl, sceneSplatIndices);
-    } finally {
-      URL.revokeObjectURL(plyUrl);
-    }
-    let gs;
-    try {
-      gs = await GVRM.initGS(sceneUrls, extraData.gsPosition, extraData.gsQuaternion, scene);
-    } finally {
-      for (const sceneUrl of sceneUrls) URL.revokeObjectURL(sceneUrl);
-    }
-
-    const gvrm = new GVRM(character, gs);
-    gvrm.modelScale = modelScale;
-    gvrm.boneOperations = boneOperations;
-    // dynamic sort (choose one map)
-    gvrm.boneSceneMap = boneSceneMap;
-    // gvrm.vertexSceneMap = vertexSceneMap;
-    gvrm.fileName = fileName;
-
-    gvrm.updatePMC();
-    GVRMUtils.addPMC(scene, gvrm.pmc);
-    GVRMUtils.visualizePMC(gvrm.pmc, false);
-    renderer.render(scene, camera);
-
-    gvrm.gs.splatVertexIndices = extraData.splatVertexIndices;
-    gvrm.gs.splatBoneIndices = extraData.splatBoneIndices;
-    gvrm.gs.splatRelativePoses = extraData.splatRelativePoses;
-    GVRM.gsCustomizeMaterial(character, gs, renderer.capabilities.maxTextureSize);
-
-    // cleanup splats that are too far from the associated bone
-    const visibilityBones = getSplatVisibilityBones(character);
-    for (let i = 0; i < gvrm.gs.splatCount; i++) {
-      if (isSplatHiddenOnLoad(gvrm.gs.splatRelativePoses, gvrm.gs.splatBoneIndices[i], i, visibilityBones)) {
-        gvrm.gs.colors[i * 4 + 3] = 0;
+      const vrmUrl = URL.createObjectURL(vrmBlob);
+      let character;
+      try {
+        character = gvrm.character = await GVRM.initVRM(vrmUrl, scene, camera, renderer, modelScale, boneOperations, {
+          vrmPosition: extraData.vrmPosition,
+        });
+      } finally {
+        URL.revokeObjectURL(vrmUrl);
       }
-    }
 
-    gvrm.gs.splatMesh.updateDataTexturesFromBaseData(0, gvrm.gs.splatCount - 1);
+      const count = extraData.splatBoneIndices?.length;
+      validateSplatAssignments(extraData, count, character.skinnedMesh);
 
+      // dynamic sort (choose one splat sort)
+      const { sceneSplatIndices, boneSceneMap } = GVRM.sortSplatsByBones(extraData);
+      // const { sceneSplatIndices, vertexSceneMap } = GVRM.sortSplatsByVertices(extraData);
+      const parser = new PLYParser();
+      const plyUrl = URL.createObjectURL(plyBlob);
+      let sceneUrls;
+      try {
+        sceneUrls = await parser.splitPLY(plyUrl, sceneSplatIndices, count);
+      } finally {
+        URL.revokeObjectURL(plyUrl);
+      }
+      let gs;
+      try {
+        gs = gvrm.gs = await GVRM.initGS(sceneUrls, extraData.gsPosition, extraData.gsQuaternion, scene);
+      } finally {
+        for (const sceneUrl of sceneUrls) URL.revokeObjectURL(sceneUrl);
+      }
 
-    function _traverseNodes(node, depth = 0) {
-      node.children.forEach(function (childNode) {
-        if (childNode.isBone) {
-          const types = [
-            "J_Bip_L_Hand", "J_Bip_L_LowerArm", "J_Bip_R_Hand", "J_Bip_R_LowerArm",
-            "J_Bip_L_LowerLeg", "J_Bip_L_Foot", "J_Bip_R_LowerLeg", "J_Bip_R_Foot",
-            "J_Bip_C_Neck", "J_Bip_C_Spine", "J_Bip_C_Chest", "J_Bip_C_UpperChest",
-            "J_Bip_C_HeadTop_End",
-            "J_Bip_C_Head"];
-          if (types.includes(childNode.name)) {
-            childNode.updateMatrix();
-            childNode.matrixWorld0 = childNode.matrixWorld.clone();
-          }
-          _traverseNodes(childNode, depth + 1);
+      if (gs.splatCount !== count) throw new Error("PLY と点の割り当てデータの件数が一致しない。");
+      gvrm.modelScale = modelScale;
+      gvrm.boneOperations = boneOperations;
+      gvrm.splatOffsetSpace = extraData.splatOffsetSpace;
+      // dynamic sort (choose one map)
+      gvrm.boneSceneMap = boneSceneMap;
+      // gvrm.vertexSceneMap = vertexSceneMap;
+      gvrm.fileName = fileName;
+
+      gvrm.updatePMC();
+      GVRMUtils.addPMC(scene, gvrm.pmc);
+      GVRMUtils.visualizePMC(gvrm.pmc, false);
+      renderer.render(scene, camera);
+
+      gvrm.gs.splatVertexIndices = extraData.splatVertexIndices;
+      gvrm.gs.splatBoneIndices = extraData.splatBoneIndices;
+      gvrm.gs.splatRelativePoses = extraData.splatRelativePoses;
+      GVRM.gsCustomizeMaterial(character, gs, renderer.capabilities.maxTextureSize, gvrm.splatOffsetSpace);
+
+      // cleanup splats that are too far from the associated bone
+      const visibilityBones = getSplatVisibilityBones(character, gvrm.splatOffsetSpace);
+      for (let i = 0; i < gvrm.gs.splatCount; i++) {
+        if (isSplatHiddenOnLoad(gvrm.gs.splatRelativePoses, gvrm.gs.splatBoneIndices[i], i, visibilityBones)) {
+          gvrm.gs.colors[i * 4 + 3] = 0;
         }
-      });
+      }
+
+      gvrm.gs.splatMesh.updateDataTexturesFromBaseData(0, gvrm.gs.splatCount - 1);
+
+
+      function _traverseNodes(node, depth = 0) {
+        node.children.forEach(function (childNode) {
+          if (childNode.isBone) {
+            const types = [
+              "J_Bip_L_Hand", "J_Bip_L_LowerArm", "J_Bip_R_Hand", "J_Bip_R_LowerArm",
+              "J_Bip_L_LowerLeg", "J_Bip_L_Foot", "J_Bip_R_LowerLeg", "J_Bip_R_Foot",
+              "J_Bip_C_Neck", "J_Bip_C_Spine", "J_Bip_C_Chest", "J_Bip_C_UpperChest",
+              "J_Bip_C_HeadTop_End",
+              "J_Bip_C_Head"];
+            if (types.includes(childNode.name)) {
+              childNode.updateMatrix();
+              childNode.matrixWorld0 = childNode.matrixWorld.clone();
+            }
+            _traverseNodes(childNode, depth + 1);
+          }
+        });
+      }
+
+      const rootNode = character.skeletonRoot;
+      _traverseNodes(rootNode, 1);
+
+      // Store initial world position/quaternion for subscene support
+      gvrm.vrmWorldPosition0 = new THREE.Vector3();
+      gvrm.vrmWorldQuaternion0 = new THREE.Quaternion();
+      character.currentVrm.scene.getWorldPosition(gvrm.vrmWorldPosition0);
+      character.currentVrm.scene.getWorldQuaternion(gvrm.vrmWorldQuaternion0);
+
+      gvrm.isReady = true
+
+      return gvrm;
+    } catch (error) {
+      await GVRM.remove(gvrm, scene).catch(cleanupError => console.warn(cleanupError));
+      throw error;
     }
-
-    const rootNode = character.currentVrm.scene.children[0].children[0];
-    _traverseNodes(rootNode, 1);
-
-    // Store initial world position/quaternion for subscene support
-    gvrm.vrmWorldPosition0 = new THREE.Vector3();
-    gvrm.vrmWorldQuaternion0 = new THREE.Quaternion();
-    character.currentVrm.scene.getWorldPosition(gvrm.vrmWorldPosition0);
-    character.currentVrm.scene.getWorldQuaternion(gvrm.vrmWorldQuaternion0);
-
-    gvrm.isReady = true
-
-    return gvrm;
   }
 
   static async save(gvrm, vrmPath, gsPath, boneOperations, modelScale, fileName, savePly=false, download=true, onStage, onMetadataReady) {
@@ -243,6 +402,10 @@ export class GVRM extends THREE.Group {
       splatBoneIndices: gvrm.gs.splatBoneIndices,
       splatRelativePoses: gvrm.gs.splatRelativePoses,
     };
+    if (boneOperations.some(op => op.fitPosition)) {
+      extraData.vrmPosition = gvrm.character.currentVrm.scene.position.toArray();
+    }
+    if (gvrm.splatOffsetSpace === 'mesh') extraData.splatOffsetSpace = 'mesh';
 
     if (onMetadataReady) await onMetadataReady(extraData);
     onStage?.('packageInputs');
@@ -321,18 +484,21 @@ export class GVRM extends THREE.Group {
 
 
   static async remove(gvrm, scene) {
-    if (gvrm.character) {
-      await gvrm.character.leave(scene);
-      gvrm.character = null;
-    }
-
-    if (gvrm.gs) {
-      await gvrm.gs.viewer.dispose();
-      gvrm.gs = null;
-    }
-
-    if (gvrm.pmc) {
-      GVRMUtils.removePMC(scene, gvrm.pmc);
+    const { character, gs, pmc } = gvrm;
+    gvrm.character = null;
+    gvrm.gs = null;
+    gvrm.pmc = null;
+    try {
+      if (pmc) GVRMUtils.removePMC(scene, pmc);
+    } finally {
+      try {
+        if (character) await character.leave(scene);
+      } finally {
+        if (gs) {
+          scene.remove(gs);
+          await gs.viewer.dispose();
+        }
+      }
     }
   }
 
@@ -346,6 +512,7 @@ export class GVRM extends THREE.Group {
     this.gs = _gvrm.gs;
     this.modelScale = _gvrm.modelScale;
     this.boneOperations = _gvrm.boneOperations;
+    this.splatOffsetSpace = _gvrm.splatOffsetSpace;
     this.boneSceneMap = _gvrm.boneSceneMap;
     this.vertexSceneMap = _gvrm.vertexSceneMap;
     this.fileName = _gvrm.fileName;
@@ -363,9 +530,9 @@ export class GVRM extends THREE.Group {
     await GVRM.remove(this, scene);
   }
 
-  async changeFBX(url, format) {
+  async changeFBX(url, format, options) {
     // GVRMUtils.resetPose(this.character, this.boneOperations);
-    await this.character.changeFBX(url, format);
+    await this.character.changeFBX(url, format, options);
   }
 
   updatePMC() {
@@ -386,7 +553,7 @@ export class GVRM extends THREE.Group {
       "J_Bip_C_Neck", "J_Bip_C_Spine", "J_Bip_C_Chest", "J_Bip_C_UpperChest", "J_Bip_C_HeadTop_End", "J_Bip_C_Head"
     ];
 
-    const skeleton = this.character.currentVrm.scene.children[2].skeleton;
+    const skeleton = this.character.skinnedMesh.skeleton;
 
     // Get GS viewer's world transform for coordinate conversion
     this.gs.viewer.updateMatrixWorld();
@@ -459,6 +626,12 @@ export class GVRM extends THREE.Group {
     // this.t += 1.0; GVRMUtils.simpleAnim(this.character, this.t);  // debug
     this.updateByBones();
     this.character.update();
+    const { skinnedMesh, skeletonRoot } = this.character;
+    if (skinnedMesh.userData.gvrmBindingMesh) {
+      // An invisible binding mesh does not receive the renderer's skeleton update.
+      skeletonRoot.updateWorldMatrix(true, true);
+      skinnedMesh.skeleton.update();
+    }
   }
 
   static sortSplatsByBones(extraData) {
@@ -517,12 +690,21 @@ export class GVRM extends THREE.Group {
   }
 
 
-  static gsCustomizeMaterial(character, gs, maxTextureSize = 4096) {
+  static gsCustomizeMaterial(character, gs, maxTextureSize = 4096, splatOffsetSpace) {
 
     gs.splatMesh.material = gs.splatMesh.material.clone();
     gs.splatMesh.material.needsUpdate = true;
 
-    const skinnedMesh = character.currentVrm.scene.children[character.skinnedMeshIndex];
+    const skinnedMesh = character.skinnedMesh;
+    // Archives made before this field was added stored offsets relative to the VRM root.
+    const rootWorld = character.currentVrm.scene.matrixWorld;
+    const useMeshSpace = splatOffsetSpace === 'mesh';
+    const meshMatrixWorld = useMeshSpace ? skinnedMesh.matrixWorld : rootWorld;
+    const meshToRootRotation = useMeshSpace
+      ? new THREE.Matrix3().setFromMatrix4(
+        new THREE.Matrix4().extractRotation(rootWorld.clone().invert().multiply(meshMatrixWorld)),
+      )
+      : null;
 
     const meshVertexCount = skinnedMesh.geometry.attributes.position.count;
 
@@ -584,7 +766,8 @@ export class GVRM extends THREE.Group {
       shader.uniforms.bindMatrixInverse = { value: skinnedMesh.bindMatrixInverse };
       shader.uniforms.boneTexture0 = { value: skinnedMesh.boneTexture0 };
       shader.uniforms.boneTexture = { value: skinnedMesh.skeleton.boneTexture };
-      shader.uniforms.meshMatrixWorld = { value: character.currentVrm.scene.matrixWorld };
+      shader.uniforms.meshMatrixWorld = { value: meshMatrixWorld };
+      if (useMeshSpace) shader.uniforms.meshToRootRotation = { value: meshToRootRotation };
       shader.uniforms.gsMatrix0 = { value: gs.matrix0 };
       shader.uniforms.gsMatrix = { value: gs.viewer.matrixWorld };
 
@@ -606,6 +789,7 @@ export class GVRM extends THREE.Group {
         uniform sampler2D gsMeshVertexIndexTexture;
         uniform sampler2D gsMeshRelativePosTexture;
         uniform mat4 meshMatrixWorld;
+        ${useMeshSpace ? 'uniform mat3 meshToRootRotation;' : ''}
         uniform mat4 gsMatrix0;
         uniform mat4 gsMatrix;
 
@@ -753,6 +937,8 @@ export class GVRM extends THREE.Group {
         // via quat
         mat3 gsRotation0 = mat3(gsMatrix0);
         mat3 skinRotationMatrix = mat3(skinMatrix * inverse(skinMatrix0));
+        // Splat covariances use the VRM-root axes, while the skin delta uses mesh axes.
+        ${useMeshSpace ? 'skinRotationMatrix = meshToRootRotation * skinRotationMatrix * transpose(meshToRootRotation);' : ''}
         mat3 relativeRotation = transpose(gsRotation0) * skinRotationMatrix * gsRotation0;
         vec4 tempQuat = quatFromMat3(relativeRotation);
         tempQuat.y = -tempQuat.y;  // Hardcode, maybe bug in quatFromMat3?

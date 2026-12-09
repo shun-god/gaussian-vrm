@@ -67,6 +67,7 @@
       <button id="change-motion" disabled>内蔵モーションに切替</button>
     </div>
     <div id="debug" hidden>
+      <button id="toggle-mesh" type="button" disabled>素体メッシュを表示</button>
       <button id="copy">ログをコピー</button>
       <pre id="log" tabindex="0" aria-label="デバッグログ"></pre>
     </div>
@@ -74,9 +75,11 @@
   <script type="module">
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-    import { GVRM } from './gvrm-format/gvrm.js';
+    import { GVRM, GVRMUtils } from './gvrm-format/gvrm.js';
 
     const params = new URLSearchParams(location.search);
+    const keepHands = params.has('keepHands');
+    const keepFingers = params.has('keepFingers') && params.get('keepFingers') !== '0';
     const byId = (id) => document.getElementById(id);
     const viewport = byId('viewport');
     const status = byId('status');
@@ -90,7 +93,10 @@
     const changeMotion = byId('change-motion');
     const motions = {
       '待機（VRMA）': 'idle.vrma',
-      '歩行（VRMA）': 'walk.vrma'
+      '歩行（VRMA）': 'walk.vrma',
+      '走行（VRMA）': 'run.vrma',
+      'ジャンプ・踏み切り（VRMA）': 'jump-start.vrma',
+      'ダンス（VRMA）': 'dance.vrma'
     };
     for (const name of Object.keys(motions)) motion.add(new Option(name, name));
 
@@ -122,6 +128,11 @@
 
       const scene = new THREE.Scene();
       scene.background = new THREE.Color(0x10131a);
+      const fill = new THREE.HemisphereLight(0xffffff, 0x626a78, 2);
+      const key = new THREE.DirectionalLight(0xffffff, 2);
+      key.position.set(2, 4, 3);
+      fill.visible = key.visible = false;
+      scene.add(fill, key);
       const camera = new THREE.PerspectiveCamera(65, 1, 0.01, 2000);
       camera.position.set(0, 0.8, 2.4);
       const controls = new OrbitControls(camera, renderer.domElement);
@@ -151,13 +162,36 @@
       let slowWindows = 0;
       let fpsWindowStart;
       let fpsFrameCount = 0;
+      let showMesh = false;
+      const toggleMesh = byId('toggle-mesh');
 
       function updateButtons() {
         openAvatar.disabled = busy || lost;
         openMotion.disabled = busy || lost || !gvrm;
         changeMotion.disabled = motion.disabled = openMotion.disabled;
         playback.disabled = busy || lost || !gvrm?.character.action;
+        toggleMesh.disabled = busy || lost || !gvrm;
       }
+
+      function setMeshView(visible) {
+        showMesh = visible;
+        GVRMUtils.visualizeVRM(gvrm.character, visible);
+        gvrm.gs.visible = !visible;
+        fill.visible = key.visible = visible;
+        toggleMesh.textContent = visible ? '点群を表示' : '素体メッシュを表示';
+      }
+
+      toggleMesh.onclick = () => {
+        if (!gvrm || busy || lost) return;
+        const { currentMixer, action } = gvrm.character;
+        if (currentMixer && action) {
+          currentMixer.timeScale = 0;
+          playback.textContent = '再生';
+        }
+        setMeshView(!showMesh);
+        const frame = action ? ` · ${action.time.toFixed(3)} 秒` : ' · モーション適用前';
+        report(`${showMesh ? '素体メッシュ' : '点群'}${frame}`);
+      };
 
       function resetFrameStats(clearDisplay = true) {
         previousFrame = undefined;
@@ -215,12 +249,14 @@
       async function loadMotion(url, name, format = 'fbx') {
         if (!gvrm || lost) return;
         report(`アニメーションを読み込み中 · ${name}`);
-        await gvrm.changeFBX(url, format);
+        await gvrm.changeFBX(url, format, { keepHands, keepFingers });
         if (lost) return;
         gvrm.character.clock.getDelta();
         gvrm.character.currentMixer.timeScale = 1;
         playback.textContent = '一時停止';
-        report(`アニメーション · ${name}`);
+        const note = format !== 'vrma' ? '' :
+          keepHands ? '（手首と指を固定）' : keepFingers ? '（指を固定）' : '';
+        report(`アニメーション · ${name}${note}`);
       }
 
       function loadAvatar(url, name) {
@@ -230,6 +266,7 @@
           gvrm = null;
           if (previous) await previous.remove(scene);
           gvrm = await GVRM.load(url, scene, camera, renderer, name);
+          setMeshView(false);
           if (!lost) report(`GVRM を読み込み済み · ${name}。再生するモーションを選んでね。`);
         });
       }

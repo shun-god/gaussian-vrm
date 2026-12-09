@@ -16,6 +16,8 @@ export class VRMCharacter {
         this.currentMixer = undefined;
         this.currentAction = undefined;
         this.previousAction = null;
+        this.fadingAction = null;
+        this.loadedActions = new WeakSet();
         this.transitionDuration = 0.5;
         this.scene = scene;
         this.scale = scale;
@@ -23,7 +25,8 @@ export class VRMCharacter {
         this._isLoading = true;
         this.clock = new THREE.Clock();
         this.loadVRM(this.modelUrl, this.animationUrl);
-        this.place();
+        const loaded = this.loadingPromise;
+        this.loadingPromise = this.place().then(() => loaded);
     }
 
     loadVRM(modelUrl = null, animationUrl = null, scale = null) {
@@ -45,84 +48,89 @@ export class VRMCharacter {
                 parser, { helperRoot: helperRoot, autoUpdateHumanBones: true });
         });
 
-        this.loadingPromise = new Promise((resolve, reject) => {
-            loader.load(
-                this.modelUrl,
+        this.loadingPromise = loader.loadAsync(this.modelUrl, progress => {
+            let progressLoaded = parseFloat(
+                (100.0 * (progress.loaded / progress.total)).toPrecision(3));
+            const loaddisplay = document.getElementById('loaddisplay');
+            if (loaddisplay) {
+                loaddisplay.innerHTML = progressLoaded + '%';
+            }
+        }).then(async gltf => {
+            const vrm = gltf.userData.vrm;
+            if (!vrm) {
+                VRMUtils.deepDispose(gltf.scene);
+                throw new Error('VRM のモデル情報が見つからない。');
+            }
+            this.currentVrm = vrm;
 
-                async (gltf) => {
-                    const vrm = gltf.userData.vrm;
+            const body = vrm.scene.getObjectByName('Body');
+            let bodyParts = 0;
+            body?.traverse(node => { if (node.isSkinnedMesh) bodyParts++; });
+            // Per-primitive compaction would break the shared vertex and joint
+            // numbering used to combine multi-material bodies.
+            if (bodyParts <= 1 && !vrm.scene.getObjectByName('AvatarBody')) {
+                VRMUtils.removeUnnecessaryVertices(gltf.scene);
+                VRMUtils.removeUnnecessaryJoints(gltf.scene);
+            }
 
-					// calling these functions greatly improves the performance
-					VRMUtils.removeUnnecessaryVertices( gltf.scene );
-					VRMUtils.removeUnnecessaryJoints( gltf.scene );
+            vrm.scene.traverse((obj) => {
+                obj.frustumCulled = false;
+            });
 
-                    this.currentVrm = vrm;
+            // don't add to vrm.scene for rotation0
+            // this.scene.add(helperRoot);
 
-                    vrm.scene.traverse((obj) => {
-                        obj.frustumCulled = false;
-                    });
+            // calc bbox before scale for vrm.meta?.metaVersion==0
+            const bbsize = new THREE.Vector3();
+            const box = new THREE.Box3().setFromObject(vrm.scene);
+            box.getSize(bbsize);
 
-                    // don't add to vrm.scene for rotation0
-                    // this.scene.add(helperRoot);
+            // const helper = new THREE.Box3Helper( box, 0xffff00 );
+            // vrm.scene.add( helper );
+            this.ground = - bbsize.y * 0.5 * this.scale;
 
-                    // calc bbox before scale for vrm.meta?.metaVersion==0
-                    const bbsize = new THREE.Vector3();
-                    const box = new THREE.Box3().setFromObject(vrm.scene);
-                    box.getSize(bbsize);
+            if (this.animationUrl && this.animationUrl !== '') {
+                await this.loadFBX(this.animationUrl);
+            }
 
-                    // const helper = new THREE.Box3Helper( box, 0xffff00 );
-                    // vrm.scene.add( helper );
-                    this.ground = - bbsize.y * 0.5 * this.scale;
+            // move after loadFBX
+            vrm.scene.position.y += this.ground;
 
-                    if (this.animationUrl && this.animationUrl !== '') {
-                        await this.loadFBX(this.animationUrl);
-                    }
+            vrm.scene.scale.setScalar(this.scale);
 
-                    // move after loadFBX
-                    vrm.scene.position.y += this.ground;
+            // scale joints
+            for (const joint of vrm.springBoneManager.joints) {
+                joint.settings.stiffness *= this.scale;
+                joint.settings.hitRadius *= this.scale;
+            }
+            // scale colliders
+            for (const collider of vrm.springBoneManager.colliders) {
+                const shape = collider.shape;
+                shape.radius *= this.scale;
+                if (shape.tail) {
+                    shape.tail.multiplyScalar(this.scale);
+                }
+            }
 
-                    vrm.scene.scale.setScalar(this.scale);
+            // rotate if the VRM is VRM0.0
+            VRMUtils.rotateVRM0(vrm);
+            vrm.scene.updateMatrix();
+            vrm.scene.position0 = vrm.scene.position.clone();
+            vrm.scene.rotation0 = vrm.scene.rotation.clone();
+            vrm.scene.quaternion0 = vrm.scene.quaternion.clone();
+            vrm.scene.matrix0 = vrm.scene.matrix.clone();
+            vrm.hipPos0 = vrm.humanoid.getNormalizedBoneNode('hips').position.clone();
 
-                    // scale joints
-                    for (const joint of vrm.springBoneManager.joints) {
-                        joint.settings.stiffness *= this.scale;
-                        joint.settings.hitRadius *= this.scale;
-                    }
-                    // scale colliders
-                    for (const collider of vrm.springBoneManager.colliders) {
-                        const shape = collider.shape;
-                        shape.radius *= this.scale;
-                        if (shape.tail) {
-                            shape.tail.multiplyScalar(this.scale);
-                        }
-                    }
-
-                    // rotate if the VRM is VRM0.0
-                    VRMUtils.rotateVRM0(vrm);
-                    vrm.scene.updateMatrix();
-                    vrm.scene.position0 = vrm.scene.position.clone();
-                    vrm.scene.rotation0 = vrm.scene.rotation.clone();
-                    vrm.scene.quaternion0 = vrm.scene.quaternion.clone();
-                    vrm.scene.matrix0 = vrm.scene.matrix.clone();
-                    vrm.hipPos0 = vrm.humanoid.getNormalizedBoneNode('hips').position.clone();
-
-                    this._isLoading = false;
-                    resolve(gltf);
-                },
-                (progress) => {
-                    let progressLoaded = parseFloat(
-                        (100.0 * (progress.loaded / progress.total)).toPrecision(3));
-                    const loaddisplay = document.getElementById('loaddisplay');
-                    if (loaddisplay) {
-                        loaddisplay.innerHTML = progressLoaded + '%';
-                    }
-                },
-                (error) => reject(error),
-            );
+            this._isLoading = false;
+            return gltf;
+        }).catch(async error => {
+            this._isLoading = false;
+            if (this.currentVrm) await this.leave(this.scene).catch(cleanupError => console.warn(cleanupError));
+            throw error;
         });
     }
 
-    async loadFBX(animationUrl = null, format = 'fbx') {
+    async loadFBX(animationUrl = null, format = 'fbx', options = {}) {
         this._isLoading = true;
         if (animationUrl) this.animationUrl = animationUrl;
 
@@ -133,19 +141,25 @@ export class VRMCharacter {
         let clip;
         try {
             clip = format === 'vrma'
-                ? await loadVRMAnimation(this.animationUrl, this.currentVrm)
+                ? await loadVRMAnimation(this.animationUrl, this.currentVrm, options)
                 : await loadMixamoAnimation(this.animationUrl, this.currentVrm, this.scale);
         } catch (error) {
             this._isLoading = false;
             throw error;
         }
 
+        this.finishTransition();
         this.previousAction = this.action;
 
         this.action = this.currentMixer.clipAction(clip);
+        this.loadedActions.add(this.action);
         this.currentAction = this.action; // keywalker互換性のため
 
         if (this.previousAction) {
+            this.fadingAction = {
+                action: this.previousAction,
+                endsAt: this.currentMixer.time + this.transitionDuration,
+            };
             this.previousAction.fadeOut(this.transitionDuration);
 
             this.action
@@ -162,6 +176,19 @@ export class VRMCharacter {
         this._isLoading = false;
     }
 
+    finishTransition() {
+        if (!this.fadingAction) return;
+        const { action } = this.fadingAction;
+        this.fadingAction = null;
+        if (action === this.action) return;
+        action.stop();
+        if (this.loadedActions.has(action)) {
+            this.currentMixer.uncacheAction(action.getClip());
+            this.loadedActions.delete(action);
+        }
+        if (this.previousAction === action) this.previousAction = null;
+    }
+
     async place() {
         await this.loadingPromise;
         this.scene.add(this.currentVrm.scene);
@@ -171,6 +198,15 @@ export class VRMCharacter {
     }
 
     async leave(scene) {
+        if (this.currentMixer) {
+            this.currentMixer.stopAllAction();
+            this.currentMixer.uncacheRoot(this.currentVrm.scene);
+        }
+        this.action = undefined;
+        this.currentAction = undefined;
+        this.previousAction = null;
+        this.fadingAction = null;
+        this.skinnedMesh?.boneTexture0?.dispose();
         scene.remove(this.currentVrm.scene);
         VRMUtils.deepDispose(this.currentVrm.scene);
         this.currentVrm = undefined;
@@ -200,8 +236,8 @@ export class VRMCharacter {
         }
     }
 
-    async changeFBX(url, format) {
-        await this.loadFBX(url, format);
+    async changeFBX(url, format, options) {
+        await this.loadFBX(url, format, options);
     }
 
     // can be overridden
@@ -220,6 +256,9 @@ export class VRMCharacter {
         }
         if (this.currentMixer) {
             this.currentMixer.update(deltaTime);
+            if (this.fadingAction && this.currentMixer.time >= this.fadingAction.endsAt) {
+                this.finishTransition();
+            }
         }
     }
 }
@@ -232,7 +271,16 @@ export class VRMCharacter {
  * @param {VRM} vrm A target VRM
  * @returns {Promise<THREE.AnimationClip>} The converted AnimationClip
  */
-async function loadVRMAnimation(url, vrm) {
+function omitHandRotations(rotationTracks, { keepHands = false, keepFingers = false }) {
+    if (!keepHands && !keepFingers) return;
+    for (const bone of rotationTracks.keys()) {
+        const isFinger = /^(left|right)(Thumb|Index|Middle|Ring|Little)/.test(bone);
+        const isWrist = bone === 'leftHand' || bone === 'rightHand';
+        if (isFinger || (keepHands && isWrist)) rotationTracks.delete(bone);
+    }
+}
+
+async function loadVRMAnimation(url, vrm, options) {
     const { VRMAnimationLoaderPlugin, createVRMAnimationClip } = await import(
         'https://cdn.jsdelivr.net/npm/@pixiv/three-vrm-animation@2.1.0/lib/three-vrm-animation.module.js'
     );
@@ -241,6 +289,7 @@ async function loadVRMAnimation(url, vrm) {
     const gltf = await loader.loadAsync(url);
     const animation = gltf.userData.vrmAnimations?.[0];
     if (!animation) throw new Error('VRMA ファイルにアニメーションが見つからない。');
+    omitHandRotations(animation.humanoidTracks.rotation, options);
     return createVRMAnimationClip(animation, vrm);
 }
 

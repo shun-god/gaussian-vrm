@@ -7,7 +7,11 @@ import * as GVRMUtils from '../../gvrm-format/utils.js';
 
 
 export async function finalCheck(pmc, moveCameraAndDetect_, camera, scene, renderer, poseDetector, radius, vrmScale, thresh = 0.15) {
-  let capsules = pmc.capsules;
+  const { headTip, head, leftHand, rightHand, leftFoot, rightFoot } = pmc.capsulesByRole;
+  const headCapsule = headTip ?? head;
+  if (![headCapsule, leftHand, rightHand, leftFoot, rightFoot].every(Boolean)) {
+    throw new Error('素体 VRM に頭・両手・両足の骨格が必要。');
+  }
   try {
     console.log("Final Checking...");
 
@@ -19,13 +23,6 @@ export async function finalCheck(pmc, moveCameraAndDetect_, camera, scene, rende
     const cameraAngles = [-75 * Math.PI / 180, -60 * Math.PI / 180, -45 * Math.PI / 180, -30 * Math.PI / 180, -15 * Math.PI / 180,
       0,
     15 * Math.PI / 180, 30 * Math.PI / 180, 45 * Math.PI / 180, 60 * Math.PI / 180, 75 * Math.PI / 180];
-
-    // Important capsule indices
-    const headIndex = 5;       // 'J_Bip_C_HeadTop_End'
-    const leftHandIndex = 7;   // 'J_Bip_L_Hand'
-    const rightHandIndex = 9;  // 'J_Bip_R_Hand'
-    const leftFootIndex = 11;  // 'J_Bip_L_Foot'
-    const rightFootIndex = 13; // 'J_Bip_R_Foot'
 
     let failedAngles = 0;
     const totalAngles = cameraAngles.length;
@@ -39,11 +36,11 @@ export async function finalCheck(pmc, moveCameraAndDetect_, camera, scene, rende
       await moveCameraAndDetect_(camera, scene, renderer, poseDetector, angle, radius, 1.25 * vrmScale, true);
 
       // Get 3D positions of important capsules
-      const headPosition = new THREE.Vector3().setFromMatrixPosition(capsules.children[headIndex].matrixWorld);
-      const leftHandPosition = new THREE.Vector3().setFromMatrixPosition(capsules.children[leftHandIndex].matrixWorld);
-      const rightHandPosition = new THREE.Vector3().setFromMatrixPosition(capsules.children[rightHandIndex].matrixWorld);
-      const leftFootPosition = new THREE.Vector3().setFromMatrixPosition(capsules.children[leftFootIndex].matrixWorld);
-      const rightFootPosition = new THREE.Vector3().setFromMatrixPosition(capsules.children[rightFootIndex].matrixWorld);
+      const headPosition = new THREE.Vector3().setFromMatrixPosition(headCapsule.matrixWorld);
+      const leftHandPosition = new THREE.Vector3().setFromMatrixPosition(leftHand.matrixWorld);
+      const rightHandPosition = new THREE.Vector3().setFromMatrixPosition(rightHand.matrixWorld);
+      const leftFootPosition = new THREE.Vector3().setFromMatrixPosition(leftFoot.matrixWorld);
+      const rightFootPosition = new THREE.Vector3().setFromMatrixPosition(rightFoot.matrixWorld);
 
       // Convert 3D positions to screen coordinates
       const headScreenPos = headPosition.clone().project(camera);

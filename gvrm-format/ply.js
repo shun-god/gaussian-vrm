@@ -133,8 +133,11 @@ export class PLYParser {
     return finalArray;
   }
 
-  async splitPLY(plyUrl, sceneSplatIndices) {
+  async splitPLY(plyUrl, sceneSplatIndices, expectedCount) {
     const plyData = await this.parsePLY(plyUrl, false, true);
+    if (expectedCount !== undefined && plyData.vertices.length !== expectedCount) {
+      throw new Error('PLY と点の割り当てデータの件数が一致しない。');
+    }
 
     const createModifiedHeader = (vertexCount) => {
       return plyData.header.map(line => {
@@ -146,19 +149,21 @@ export class PLYParser {
     };
 
     const sceneUrls = [];
-    for (const [sceneIndex, indices] of Object.entries(sceneSplatIndices)) {
-      const sceneVertices = indices.map(index => plyData.vertices[index]);
-
-      const scenePlyData = this.createPLYFile(
-        createModifiedHeader(sceneVertices.length),
-        sceneVertices,
-        plyData.vertexSize
-      );
-
-      const blob = new Blob([scenePlyData], { type: 'application/octet-stream' });
-      sceneUrls.push(URL.createObjectURL(blob));
+    try {
+      for (const indices of Object.values(sceneSplatIndices)) {
+        const sceneVertices = indices.map(index => plyData.vertices[index]);
+        const scenePlyData = this.createPLYFile(
+          createModifiedHeader(sceneVertices.length),
+          sceneVertices,
+          plyData.vertexSize
+        );
+        const blob = new Blob([scenePlyData], { type: 'application/octet-stream' });
+        sceneUrls.push(URL.createObjectURL(blob));
+      }
+      return sceneUrls;
+    } catch (error) {
+      for (const url of sceneUrls) URL.revokeObjectURL(url);
+      throw error;
     }
-
-    return sceneUrls;
   }
 }

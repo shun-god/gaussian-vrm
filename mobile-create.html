@@ -106,7 +106,8 @@
       6: '腕と脚の位置が分かる全身の PLY を選んでね。',
       7: 'CPU で再実行してね。CPU でも続く場合は、全身が入った別の PLY を試してね。',
       8: 'PLY ファイルと通信状態を確認して、もう一度生成してね。',
-      9: 'ページを再読み込みしてね。繰り返す場合は、ほかのタブを閉じてから試してね。'
+      9: 'ページを再読み込みしてね。繰り返す場合は、ほかのタブを閉じてから試してね。',
+      10: 'CPU モードで再実行してね。'
     };
 
     const recordKey = 'gvrm.mobile.last-generation';
@@ -219,9 +220,6 @@
       function quality(gs, visibilityBones) {
         const { splatVertexIndices, splatRelativePoses, splatBoneIndices } = gs;
         const count = splatVertexIndices.length;
-        if (!count || splatBoneIndices.length !== count || splatRelativePoses.length !== count * 3) {
-          throw new Error('生成不良。点の割り当てデータが不足している。 [ErrorID 7]');
-        }
         let vertexZero = 0;
         let hiddenOnLoad = 0;
         for (let i = 0; i < count; i++) {
@@ -310,7 +308,7 @@
           log(`骨補正設定 · ${poseConfigURL}`);
           const result = await preprocess(vrmURL, inputURL, scene, camera, renderer,
             null, useGPU, false, false, fileName, false, null,
-            { exportOnly: true, poseModelType, poseConfigURL, poseInputHeight: appleMobile ? 360 : 720, onPoseDiagnostic(message) {
+            { exportOnly: true, fitArms: true, poseModelType, poseConfigURL, poseInputHeight: appleMobile ? 360 : 720, onPoseDiagnostic(message) {
               if (appleMobile && message.includes('estimatePoses') && tf.getBackend() === 'webgl') {
                 const { numBytesInGPUAllocated, numBytesInGPUFree } = tf.memory();
                 if (Number.isFinite(numBytesInGPUAllocated) && Number.isFinite(numBytesInGPUFree)) {
@@ -320,7 +318,12 @@
               }
               log(message);
               saveRecord();
-            }, onStage: showStage, onGpuDiagnostic: log });
+            }, onStage: showStage, onGpuDiagnostic: log, onValidate(gs, character) {
+              showStage('quality');
+              const visibilityBones = getSplatVisibilityBones(character, 'mesh');
+              log(`透明化判定の骨番号 · 頭 ${visibilityBones.head} · 足 ${visibilityBones.feet.join(' / ')}`);
+              quality(gs, visibilityBones);
+            } });
           gvrm = result.gvrm;
           const outcome = await result.promise2;
           if (lost) return;
@@ -331,11 +334,6 @@
             saveRecord();
             return;
           }
-          showStage('quality');
-          const visibilityBones = getSplatVisibilityBones(gvrm.character);
-          log(`透明化判定の骨番号 · 頭 ${visibilityBones.head} · 足 ${visibilityBones.feet.join(' / ')}`);
-          quality(gvrm.gs, visibilityBones);
-
           downloadURL = gvrm.url;
           download.href = gvrm.url;
           download.download = fileName;

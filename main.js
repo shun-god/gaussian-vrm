@@ -22,7 +22,7 @@ let height = window.innerHeight;
 const params = new URL(window.location.href).searchParams;
 let gsPath = params.get('gs') ?? undefined;
 let gvrmPath = params.get('gvrm') ?? undefined;
-const vrmPath = "./assets/sotai.vrm";
+let vrmPath = params.get('vrm') ?? undefined;
 const stage = params.get('stage');
 const useVR = params.has('vr');
 const useGPU = !params.has('cpu');
@@ -37,138 +37,49 @@ if (size) {
   document.body.style.backgroundColor = 'gray';
 }
 let gsFileName, fileName;
-
+const localInputs = [];
 
 async function setupPathsFromUrlOrSelect() {
-  const params = new URL(window.location.href).searchParams;
-  gsPath = params.get('gs') ?? undefined;
-  gvrmPath = params.get('gvrm') ?? undefined;
+  if (gvrmPath || (gsPath && vrmPath)) return;
 
-  if (!gsPath && !gvrmPath) {
-    const selectContainer = document.getElementById('select-container');
-    const selectBackground = document.getElementById('select-background');
-    const selectButton = document.getElementById('select-button');
-    const fileInput = document.getElementById('file-input');
-    const title = document.getElementById('title');
-    const selectSampleButton = document.getElementById('select-sample-button');
-    const viewSampleAvatarsButton = document.getElementById('view-sample-avatars-button');
-    const sampleItems = document.querySelectorAll('.sample-item');
-    const gvrmItems = document.querySelectorAll('.gvrm-item');
-    const twitterLink = document.getElementById('twitter-link');
+  const panel = document.getElementById('select-container');
+  const background = document.getElementById('select-background');
+  const title = document.getElementById('title');
+  const input = document.getElementById('file-input');
+  const base = document.getElementById('base-vrm-input');
+  const open = document.getElementById('select-button');
+  const baseField = document.getElementById('base-vrm-field');
+  panel.style.display = background.style.display = title.style.display = 'block';
+  document.getElementById('twitter-link').classList.add('visible');
+  const isPly = () => input.files[0] ? /\.ply$/i.test(input.files[0].name) : Boolean(gsPath);
+  const update = () => {
+    baseField.hidden = !isPly() || Boolean(vrmPath);
+    const selected = input.files[0];
+    const supported = selected ? /\.(ply|gvrm)$/i.test(selected.name) : Boolean(gsPath);
+    open.disabled = !supported || (isPly() && !vrmPath && !base.files[0]);
+  };
+  input.addEventListener('change', update);
+  base.addEventListener('change', update);
+  update();
 
-    selectContainer.style.display = 'block';
-    selectBackground.style.display = 'block';
-    title.style.display = 'block';
-    twitterLink.classList.add('visible');
-
-    let selectedSample = null;
-    let selectedGvrm = null;
-
-    // サンプルアイテムのクリックハンドラ
-    sampleItems.forEach(item => {
-      item.addEventListener('click', () => {
-        // GVRMの選択を解除
-        gvrmItems.forEach(i => i.classList.remove('selected'));
-        selectedGvrm = null;
-
-        // 既存のサンプル選択を解除
-        sampleItems.forEach(i => i.classList.remove('selected'));
-
-        // 新しい選択を適用
-        item.classList.add('selected');
-        selectedSample = item.dataset.sample;
-      });
-    });
-
-    // GVRMアイテムのクリックハンドラ
-    gvrmItems.forEach(item => {
-      item.addEventListener('click', () => {
-        // サンプルの選択を解除
-        sampleItems.forEach(i => i.classList.remove('selected'));
-        selectedSample = null;
-
-        // 既存のGVRM選択を解除
-        gvrmItems.forEach(i => i.classList.remove('selected'));
-
-        // 新しい選択を適用
-        item.classList.add('selected');
-        selectedGvrm = item.dataset.gvrm;
-      });
-    });
-
-    const fileLoadPromise = new Promise((resolve) => {
-      // View Sample Avatarsボタンのクリックハンドラ
-      viewSampleAvatarsButton.addEventListener('click', () => {
-        if (selectedGvrm) {
-          gvrmPath = `./assets/${selectedGvrm}.gvrm`;
-
-          selectContainer.style.display = 'none';
-          selectBackground.style.display = 'none';
-          title.style.display = 'none';
-
-          resolve({ gsPath, gvrmPath });
-        }
-      });
-
-      // 既存のファイル選択ハンドラ
-      fileInput.addEventListener('change', (e) => {
-        const file = e.target.files[0];
-        if (file) {
-          const extension = file.name.split('.').pop().toLowerCase();
-
-          const reader = new FileReader();
-          reader.onload = function (event) {
-            const arrayBuffer = event.target.result;
-            const blob = new Blob([arrayBuffer]);
-            const objectUrl = URL.createObjectURL(blob);
-
-            if (extension === 'ply') {
-              gsPath = objectUrl;
-              gsFileName = file.name;
-            } else if (extension === 'gvrm') {
-              gvrmPath = objectUrl;
-            }
-
-            selectContainer.style.display = 'none';
-            selectBackground.style.display = 'none';
-            title.style.display = 'none';
-            resolve({ gsPath, gvrmPath });
-          };
-          reader.readAsArrayBuffer(file);
-        }
-      });
-
-      // サンプル選択ボタンのクリックハンドラ
-      selectSampleButton.addEventListener('click', () => {
-        if (selectedSample) {
-          // TODO: サンプルファイル選択後の処理をここに実装
-          console.log('Selected sample:', selectedSample);
-
-          // 仮の実装: サンプルのPLYファイルパスを設定
-          gsPath = `./assets/${selectedSample}.ply`;
-          gsFileName = `${selectedSample}.ply`;
-
-          selectContainer.style.display = 'none';
-          selectBackground.style.display = 'none';
-          title.style.display = 'none';
-          resolve({ gsPath, gvrmPath });
-        }
-      });
-
-      // Visit Avatar Worldボタンのクリックハンドラ
-      const sceneButton = document.getElementById('scene-button');
-      if (sceneButton) {
-        sceneButton.addEventListener('click', () => {
-          window.location.href = './apps/avatarworld/index.html';
-        });
-      }
-    });
-
-    selectButton.addEventListener('click', () => fileInput.click());
-
-    const result = await fileLoadPromise;
-    return result;
+  await new Promise(resolve => open.addEventListener('click', resolve, { once: true }));
+  const selected = input.files[0];
+  if (selected) {
+    const url = URL.createObjectURL(selected);
+    localInputs.push(url);
+    if (isPly()) {
+      gsFileName = selected.name;
+      gsPath = url;
+    } else {
+      gvrmPath = url;
+      fileName = selected.name;
+    }
   }
+  if (isPly() && !vrmPath) {
+    vrmPath = URL.createObjectURL(base.files[0]);
+    localInputs.push(vrmPath);
+  }
+  panel.style.display = background.style.display = title.style.display = 'none';
 }
 
 await setupPathsFromUrlOrSelect();
@@ -227,70 +138,61 @@ scene.add(light);
 // scene.add(gridHelper);
 
 
-const gvrmFiles = [
-  './assets/sample1.gvrm',
-  './assets/sample2.gvrm',
-  './assets/sample3.gvrm',
-  './assets/sample4.gvrm',
-  './assets/sample5.gvrm',
-  './assets/sample6.gvrm',
-  './assets/sample7.gvrm',
-  './assets/sample8.gvrm',
-  './assets/sample9.gvrm'
+const motions = [
+  { name: 'Idle', url: './motions/ekza/idle.vrma' },
+  { name: 'Walk', url: './motions/ekza/walk.vrma' }
 ];
-
-const fbxFiles = [
-  './assets/Idle.fbx',
-  './assets/Around.fbx',
-  './assets/Breathing.fbx',
-  './assets/Chicken Dance.fbx',
-  './assets/Dizzy Idle.fbx',
-  './assets/Gangnam Style.fbx',
-  './assets/Happy Idle.fbx',
-  './assets/Jab Cross.fbx',
-  './assets/Listening.fbx',
-  './assets/Pointing.fbx',
-  './assets/Shrugging.fbx',
-  './assets/Warrior.fbx'
-];
-
-let currentGvrmIndex = 0;
-let currentFbxIndex = 0;
+let currentMotion = 0;
 let vrControllers = null;
-
 let gvrm;
-let stateAnim = "play";
+let switchingAvatar = false;
+let activeMotionName;
+let stateAnim = 'play';
 
-// Function to update status list
 function updateStatusList() {
-  const avatarListEl = document.getElementById('avatar-list');
-  const animationListEl = document.getElementById('animation-list');
-
-  // Update avatar list
-  avatarListEl.innerHTML = '';
-  gvrmFiles.forEach((file, index) => {
+  document.getElementById('avatar-list').textContent = fileName;
+  const list = document.getElementById('animation-list');
+  list.replaceChildren();
+  const names = new Set(motions.map(motion => motion.name));
+  if (activeMotionName) names.add(activeMotionName);
+  for (const name of names) {
     const item = document.createElement('div');
     item.className = 'status-item';
-    if (index === currentGvrmIndex) {
-      item.classList.add('active');
-    }
-    const name = file.split('/').pop().replace('.gvrm', '');
-    item.textContent = `${index + 1}. ${name}`;
-    avatarListEl.appendChild(item);
-  });
+    item.classList.toggle('active', name === activeMotionName);
+    item.textContent = name;
+    list.appendChild(item);
+  }
+}
 
-  // Update animation list
-  animationListEl.innerHTML = '';
-  fbxFiles.forEach((file, index) => {
-    const item = document.createElement('div');
-    item.className = 'status-item';
-    if (index === currentFbxIndex) {
-      item.classList.add('active');
-    }
-    const name = file.split('/').pop().replace('.fbx', '');
-    item.textContent = `${index + 1}. ${name}`;
-    animationListEl.appendChild(item);
-  });
+async function playMotion(url, name, format) {
+  if (!gvrm?.isReady || gvrm.character.isLoading() || switchingAvatar) return false;
+  await gvrm.changeFBX(url, format);
+  activeMotionName = name;
+  stateAnim = 'play';
+  updateStatusList();
+  return true;
+}
+
+async function advanceMotion() {
+  const index = (currentMotion + 1) % motions.length;
+  const motion = motions[index];
+  if (await playMotion(motion.url, motion.name, 'vrma')) currentMotion = index;
+}
+
+function reportError(error) {
+  const display = document.getElementById('error-display');
+  const message = document.createElement('p');
+  message.textContent = error.message || String(error);
+  display.append(message);
+  if (message.textContent.includes('[ErrorID 10]') && useGPU) {
+    const retryURL = new URL(location.href);
+    retryURL.searchParams.set('cpu', '');
+    const retry = document.createElement('a');
+    retry.href = retryURL.href;
+    retry.textContent = 'Retry in CPU mode';
+    display.append(retry);
+  }
+  display.style.visibility = 'visible';
 }
 
 const fpsc = new FPSCounter();
@@ -344,7 +246,7 @@ document.getElementById('home-button').addEventListener('click', function() {
 document.getElementById('vr-button').addEventListener('click', function() {
   // Setup VR with controller and interactive panels
   if (!vrControllers && gvrm) {
-    vrControllers = setupVR(renderer, container, scene, gvrm, gvrmFiles, fbxFiles, camera, fileName);
+    vrControllers = setupVR(renderer, scene, camera, () => gvrm, () => advanceMotion().catch(reportError));
   }
 
   // Adjust character position for VR (avatar belly is at origin)
@@ -360,75 +262,41 @@ document.getElementById('vr-button').addEventListener('click', function() {
 });
 
 
-if (gvrmPath) {
-  if (!fileName) {
-    fileName = gvrmPath;
+async function finishLoading() {
+  if (panelsVisible) {
+    document.getElementById('command-list').style.display = 'block';
+    document.getElementById('status-list').style.display = 'block';
   }
-
-  // Set currentGvrmIndex based on loaded file
-  const gvrmIndex = gvrmFiles.findIndex(file => gvrmPath.includes(file.split('/').pop()));
-  if (gvrmIndex !== -1) {
-    currentGvrmIndex = gvrmIndex;
-  }
-
-  const promise2 = GVRM.load(gvrmPath, scene, camera, renderer, fileName);
-  promise2.then((_gvrm) => {
-    gvrm = _gvrm;
-    window.gvrm = gvrm;
-    gvrm.changeFBX('./assets/Idle.fbx');
-
-    // Show command list and status list if panels are visible
-    if (panelsVisible) {
-      document.getElementById('command-list').style.display = 'block';
-      document.getElementById('status-list').style.display = 'block';
-    }
-    updateStatusList();
-
-    // Show control buttons
-    showControlButtons();
-  });
-} else if (gsPath) {
-  if (!gsFileName) {
-    if (gsPath.endsWith('.ply')) {
-      fileName = gsPath.split('/').pop().replace('.ply', '.gvrm');
-    } else {
-      fileName = gsPath.split('/').pop() + '.gvrm';
-    }
-  } else {
-    fileName = gsFileName.split('/').pop().replace('.ply', '.gvrm');
-  }
-
-  // Set currentGvrmIndex based on loaded file
-  const gvrmFileName = gsPath.split('/').pop().replace('.ply', '.gvrm');
-  const gvrmIndex = gvrmFiles.findIndex(file => file.includes(gvrmFileName));
-  if (gvrmIndex !== -1) {
-    currentGvrmIndex = gvrmIndex;
-  }
-
-  const promise1 = preprocess(vrmPath, gsPath, scene, camera, renderer, stage, useGPU, noBG, noCheck, fileName, savePly);
-  // Non-interactive preprocessing completed
-  promise1.then((result) => {
-    gvrm = result.gvrm;
-    window.gvrm = gvrm;
-    const promise2 = result.promise2;
-
-    // All preprocessing completed
-    promise2.then(() => {
-      gvrm.changeFBX('./assets/Idle.fbx');
-
-      // Show command list and status list after preprocessing complete if panels are visible
-      if (panelsVisible) {
-        document.getElementById('command-list').style.display = 'block';
-        document.getElementById('status-list').style.display = 'block';
-      }
-      updateStatusList();
-
-      // Show control buttons
-      showControlButtons();
-    });
-  });
+  updateStatusList();
+  showControlButtons();
+  const motion = motions[currentMotion];
+  await playMotion(motion.url, motion.name, 'vrma');
 }
 
+async function loadFirstAvatar() {
+  try {
+    if (gvrmPath) {
+      fileName ??= gvrmPath.split('/').pop();
+      gvrm = await GVRM.load(gvrmPath, scene, camera, renderer, fileName);
+    } else if (gsPath) {
+      const sourceName = gsFileName ?? new URL(gsPath, location.href).pathname.split('/').pop();
+      fileName = /\.ply$/i.test(sourceName) ? sourceName.replace(/\.ply$/i, '.gvrm') : sourceName + '.gvrm';
+      const result = await preprocess(vrmPath, gsPath, scene, camera, renderer, stage, useGPU, noBG, noCheck, fileName, savePly);
+      if (!result) return;
+      gvrm = result.gvrm;
+      await result.promise2;
+    }
+    window.gvrm = gvrm;
+    await finishLoading();
+  } catch (error) {
+    reportError(error);
+  } finally {
+    if (!gvrm?.isReady) document.getElementById('bottom-left-buttons').style.display = 'flex';
+    for (const url of localInputs) URL.revokeObjectURL(url);
+  }
+}
+
+void loadFirstAvatar();
 
 window.addEventListener('resize', function (event) {
   if (size) return;
@@ -446,32 +314,23 @@ window.addEventListener('dragover', function (event) {
   event.preventDefault();
 });
 
-window.addEventListener('drop', async function (event) {
+window.addEventListener('drop', async event => {
   event.preventDefault();
-
-  const files = event.dataTransfer.files;
-  if (!files) return;
-
-  const file = files[0];
-  if (!file) return;
-
-  const fileType = file.name.split('.').pop();
-  const blob = new Blob([file], { type: 'application/octet-stream' });  // TODO: ?
-  const url = URL.createObjectURL(blob);
-
-  async function onDrop(fileType, url) {
-    if (fileType === 'fbx') {
-      await gvrm.changeFBX(url);
-    }
+  const file = event.dataTransfer.files[0];
+  if (!gvrm?.isReady || !file || !/\.(fbx|vrma)$/i.test(file.name)) return;
+  const url = URL.createObjectURL(file);
+  try {
+    await playMotion(url, file.name, /\.vrma$/i.test(file.name) ? 'vrma' : 'fbx');
+  } catch (error) {
+    reportError(error);
+  } finally {
+    URL.revokeObjectURL(url);
   }
-
-  await onDrop(fileType, url);
-  stateAnim = "play";
 });
 
-
 window.addEventListener('keydown', function (event) {
-  if (event.code === "Space") {
+  if (!gvrm?.isReady) return;
+  if (event.code === "Space" && gvrm.character.action) {
     if (stateAnim === "play") {
       gvrm.character.action.reset();
       gvrm.character.action.stop();
@@ -500,50 +359,45 @@ window.addEventListener('keydown', function (event) {
 });
 
 
-window.addEventListener('keydown', async function (event) {
-  if (event.code === "KeyG") {
-    if (!gvrm || !gvrm.isReady || gvrm.character.isLoading()) return;
-    currentGvrmIndex = (currentGvrmIndex + 1) % gvrmFiles.length;
-    updateStatusList();
-    await gvrm.remove(scene);
-    await gvrm.load(gvrmFiles[currentGvrmIndex], scene, camera, renderer, fileName);
-    await gvrm.changeFBX(fbxFiles[currentFbxIndex]);
+const avatarInput = document.getElementById('switch-avatar-input');
+const selectAvatar = () => {
+  if (gvrm?.isReady && !switchingAvatar && !gvrm.character.isLoading()) avatarInput.click();
+};
+avatarInput.addEventListener('change', async () => {
+  const file = avatarInput.files[0];
+  avatarInput.value = '';
+  if (!file || switchingAvatar || gvrm.character.isLoading()) return;
+  switchingAvatar = true;
+  const url = URL.createObjectURL(file);
+  try {
+    const next = await GVRM.load(url, scene, camera, renderer, file.name);
+    const previous = gvrm;
+    gvrm = next;
+    window.gvrm = next;
+    fileName = file.name;
+    activeMotionName = undefined;
+    await previous.remove(scene);
+  } catch (error) {
+    reportError(error);
+    return;
+  } finally {
+    URL.revokeObjectURL(url);
+    switchingAvatar = false;
   }
-  if (event.code === "KeyA") {
-    currentFbxIndex = (currentFbxIndex + 1) % fbxFiles.length;
-    updateStatusList();
-    await gvrm.changeFBX(fbxFiles[currentFbxIndex]);
+  await finishLoading().catch(reportError);
+});
+
+window.addEventListener('keydown', event => {
+  if (!gvrm?.isReady || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.code === 'KeyG') selectAvatar();
+  if (event.code === 'KeyA') void advanceMotion().catch(reportError);
+  if (event.code === 'KeyP') {
+    const mesh = gvrm.gs.splatMesh;
+    mesh.setPointCloudModeEnabled(!mesh.pointCloudModeEnabled);
   }
 });
-
-
-window.addEventListener('keydown', async function (event) {
-  if (event.code === "KeyP") {
-    const enabled = !gvrm.gs.splatMesh.pointCloudModeEnabled;
-    gvrm.gs.splatMesh.setPointCloudModeEnabled(enabled);
-  }
-});
-
-
-// Mobile button handlers
-document.getElementById('mobile-switch-avatar').addEventListener('click', async function () {
-  if (!gvrm || !gvrm.isReady) return;
-  currentGvrmIndex = (currentGvrmIndex + 1) % gvrmFiles.length;
-  updateStatusList();
-  await gvrm.remove(scene);
-  await gvrm.load(gvrmFiles[currentGvrmIndex], scene, camera, renderer, fileName);
-  await gvrm.changeFBX(fbxFiles[currentFbxIndex]);
-});
-
-document.getElementById('mobile-switch-animation').addEventListener('click', async function () {
-  if (!gvrm) return;
-  currentFbxIndex = (currentFbxIndex + 1) % fbxFiles.length;
-  updateStatusList();
-  await gvrm.changeFBX(fbxFiles[currentFbxIndex]);
-});
-
-
-// main loop
+document.getElementById('mobile-switch-avatar').addEventListener('click', selectAvatar);
+document.getElementById('mobile-switch-animation').addEventListener('click', () => void advanceMotion().catch(reportError));
 
 function animate() {
   if (!gvrm) return;

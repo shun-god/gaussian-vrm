@@ -8,7 +8,7 @@
 
 原版は SUI 2025 Demo Track の **Instant Skinned Gaussian Avatars for Web, Mobile and VR Applications** の公式実装です。[原版プロジェクト](https://gaussian-vrm.github.io/) · [原版デモ](https://naruya.github.io/gaussian-vrm/) · [論文](https://arxiv.org/abs/2510.13978)
 
-モバイル対応ページで生成するには、利用できる素体 VRM と全身の PLY を用意してください。同梱の待機・歩行モーションは [CC0 の VRMA](./motions/ekza/LICENSE.md) です。以下の原版のコード例とデスクトップ向けサンプルに出てくる素材は、利用条件を確認のうえ各自で用意してください。
+生成するには、利用できる素体 VRM と全身の PLY を用意してください。ローカルの `index.html` でも PLY と素体 VRM を選んで生成でき、GVRM 単体を選べばそのまま再生できます。同梱の待機・歩行モーションは [CC0 の VRMA](./motions/ekza/LICENSE.md) です。以下の原版のコード例に出てくる素材は、利用条件を確認のうえ各自で用意してください。
 
 
 # Gaussian-VRM

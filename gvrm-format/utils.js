@@ -43,6 +43,12 @@ export function applyBoneOperations(vrm, boneOperations) {
 export function setPose(character, boneOperations) {
   applyBoneOperations(character.currentVrm, boneOperations);
   character.currentVrm.humanoid.update();
+  // These translations are measured in the posed raw bone's parent space.
+  for (const { boneName, fitPosition } of boneOperations) {
+    if (!fitPosition) continue;
+    const bone = character.currentVrm.humanoid.getRawBoneNode(boneName);
+    bone.position.add(new THREE.Vector3(fitPosition.x, fitPosition.y, fitPosition.z));
+  }
 }
 
 
@@ -56,27 +62,16 @@ export function resetPose(character, boneOperations) {
 // visualization
 
 export function visualizeVRM(character, flag) {
-  const skinnedMesh = character.currentVrm.scene.children[character.skinnedMeshIndex];
-  const face = character.faceIndex ? character.currentVrm.scene.children[character.faceIndex] : null;
-
-  if (flag === null) {
-    skinnedMesh.material.forEach(material => {
-      // material.visible = !material.visible;
-      material.colorWrite = !material.colorWrite;
-      material.depthWrite = !material.depthWrite;
-    });
-    if (face) {
-      face.visible = !face.visible;
+  const materials = new Set();
+  character.currentVrm.scene.traverse(node => {
+    if (node.isMesh && node.material && !node.userData.gvrmBindingMesh) {
+      for (const material of [].concat(node.material)) materials.add(material);
     }
-  } else {
-    skinnedMesh.material.forEach(material => {
-      // material.visible = flag;
-      material.colorWrite = flag;
-      material.depthWrite = flag;
-    });
-    if (face) {
-      face.visible = flag;
-    }
+  });
+  for (const material of materials) {
+    const visible = flag ?? !material.colorWrite;
+    material.colorWrite = visible;
+    material.depthWrite = visible;
   }
 }
 
@@ -158,27 +153,27 @@ export function simpleAnim(character, t) {
 
 export const BONE_CONFIG = {
   arm: {
-    names: ["J_Bip_L_Hand", "J_Bip_L_LowerArm", "J_Bip_R_Hand", "J_Bip_R_LowerArm"],
+    roles: ["leftHand", "leftLowerArm", "rightHand", "rightLowerArm"],
     radius: 0.06,
     scale: { x: 1.0, z: 1.0 }
   },
   leg: {
-    names: ["J_Bip_L_LowerLeg", "J_Bip_L_Foot", "J_Bip_R_LowerLeg", "J_Bip_R_Foot"],
+    roles: ["leftLowerLeg", "leftFoot", "rightLowerLeg", "rightFoot"],
     radius: 0.08,
     scale: { x: 1.0, z: 1.0 }
   },
   torso: {
-    names: ["J_Bip_C_Neck", "J_Bip_C_Spine", "J_Bip_C_Chest", "J_Bip_C_UpperChest"],
+    roles: ["neck", "spine", "chest", "upperChest"],
     radius: 0.03,
     scale: { x: 6.0, z: 4.0 }
   },
   headTop: {
-    names: ["J_Bip_C_HeadTop_End"],
+    roles: ["headTip"],
     radius: 0.06,
     scale: { x: 1.5, z: 2.0 }
   },
   head: {
-    names: ["J_Bip_C_Head"],
+    roles: ["head"],
     radius: 0.03,
     scale: { x: 2.0, z: 2.0 }
   }
@@ -186,7 +181,7 @@ export const BONE_CONFIG = {
 
 
 export function getPointsMeshCapsules(character) {
-  const skinnedMesh = character.currentVrm.scene.children[character.skinnedMeshIndex];
+  const skinnedMesh = character.skinnedMesh;
 
   const pointsMaterial = new THREE.PointsMaterial({
     color: 0xff0000,
@@ -221,7 +216,7 @@ export function getPointsMeshCapsules(character) {
   for (let i = 0; i < position.count; i++) {
     vertex.fromBufferAttribute(position, i);
     skinnedVertex = skinnedMesh.applyBoneTransform(i, vertex);
-    skinnedVertex.applyMatrix4(character.currentVrm.scene.matrixWorld);
+    skinnedVertex.applyMatrix4(skinnedMesh.matrixWorld);
     vertices.push(skinnedVertex.x, skinnedVertex.y, skinnedVertex.z);
   }
 
@@ -240,6 +235,18 @@ export function getPointsMeshCapsules(character) {
   // capsules
   const capsules = new THREE.Group();
   const capsuleBoneIndex = [];
+  const capsulesByRole = {};
+  const { humanoid } = character.currentVrm;
+  const head = humanoid.getRawBoneNode('head');
+  const configByBone = new Map();
+  for (const config of Object.values(BONE_CONFIG)) {
+    for (const role of config.roles) {
+      const bone = role === 'headTip'
+        ? head?.children.find(child => child.name === 'J_Bip_C_HeadTop_End')
+        : humanoid.getRawBoneNode(role);
+      if (bone) configByBone.set(bone, { role, config });
+    }
+  }
   let nodeCount = 0;
 
   function _traverseNodes(node, depth = 0) {
@@ -256,15 +263,10 @@ export function getPointsMeshCapsules(character) {
         const midPoint = new THREE.Vector3().addVectors(nodePosition, childNodePosition).multiplyScalar(0.5);
 
         // Find matching bone config
-        let boneConfig = null;
-        for (const configType of Object.values(BONE_CONFIG)) {
-          if (configType.names.includes(childNode.name)) {
-            boneConfig = configType;
-            break;
-          }
-        }
-
-        if (boneConfig) {
+        const match = configByBone.get(childNode);
+        const nodeIndex = skinnedMesh.skeleton.bones.indexOf(childNode);
+        if (match && nodeIndex >= 0) {
+          const { config: boneConfig, role } = match;
           const [r, g, b] = colors[capsules.children.length];
           const hexColor = (r << 16) | (g << 8) | b;
 
@@ -280,9 +282,9 @@ export function getPointsMeshCapsules(character) {
           capsule.setRotationFromQuaternion(quaternion);
           capsule.updateMatrixWorld();
 
-          const nodeIndex = skinnedMesh.skeleton.bones.indexOf(childNode);
           capsules.add(capsule);
           capsuleBoneIndex.push(nodeIndex);
+          capsulesByRole[role] = capsule;
         }
 
         _traverseNodes(childNode, depth + 1);
@@ -290,10 +292,10 @@ export function getPointsMeshCapsules(character) {
     });
   }
 
-  const rootNode = character.currentVrm.scene.children[0].children[0];
+  const rootNode = character.skeletonRoot;
   _traverseNodes(rootNode, 1);
 
-  const pmc = { points, mesh, capsules };
+  const pmc = { points, mesh, capsules, capsulesByRole };
   return { pmc, capsuleBoneIndex };
 }
 

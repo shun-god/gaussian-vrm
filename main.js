@@ -24,6 +24,7 @@ const params = new URL(window.location.href).searchParams;
 let gsPath = params.get('gs') ?? undefined;
 let gvrmPath = params.get('gvrm') ?? undefined;
 let vrmPath = params.get('vrm') ?? undefined;
+let compactGvrm = params.get('gvrm-format') !== 'standard';
 const stage = params.get('stage');
 const useVR = params.has('vr');
 const useGPU = !params.has('cpu');
@@ -50,11 +51,15 @@ async function setupPathsFromUrlOrSelect() {
   const base = document.getElementById('base-vrm-input');
   const open = document.getElementById('select-button');
   const baseField = document.getElementById('base-vrm-field');
+  const outputFormat = document.getElementById('gvrm-format');
+  const outputFormatField = document.getElementById('gvrm-format-field');
+  outputFormat.value = compactGvrm ? 'compact' : 'standard';
   panel.style.display = background.style.display = title.style.display = 'block';
   document.getElementById('twitter-link').classList.add('visible');
   const isPly = () => input.files[0] ? /\.ply$/i.test(input.files[0].name) : Boolean(gsPath);
   const update = () => {
     baseField.hidden = !isPly() || Boolean(vrmPath);
+    outputFormatField.hidden = !isPly();
     const selected = input.files[0];
     const supported = selected ? /\.(ply|gvrm)$/i.test(selected.name) : Boolean(gsPath);
     open.disabled = !supported;
@@ -80,6 +85,7 @@ async function setupPathsFromUrlOrSelect() {
     vrmPath = URL.createObjectURL(base.files[0]);
     localInputs.push(vrmPath);
   }
+  compactGvrm = outputFormat.value === 'compact';
   panel.style.display = background.style.display = title.style.display = 'none';
 }
 
@@ -285,8 +291,9 @@ async function loadFirstAvatar() {
         localInputs.push(vrmPath);
       }
       const sourceName = gsFileName ?? new URL(gsPath, location.href).pathname.split('/').pop();
-      fileName = /\.ply$/i.test(sourceName) ? sourceName.replace(/\.ply$/i, '.gvrm') : sourceName + '.gvrm';
-      const result = await preprocess(vrmPath, gsPath, scene, camera, renderer, stage, useGPU, noBG, noCheck, fileName, savePly);
+      const suffix = compactGvrm ? '.gvrm' : '-standard.gvrm';
+      fileName = sourceName.replace(/\.ply$/i, '') + suffix;
+      const result = await preprocess(vrmPath, gsPath, scene, camera, renderer, stage, useGPU, noBG, noCheck, fileName, savePly, null, { compactGvrm });
       if (!result) return;
       gvrm = result.gvrm;
       await result.promise2;

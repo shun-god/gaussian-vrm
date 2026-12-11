@@ -361,6 +361,13 @@
         <label for="base-vrm-input">Choose a different base VRM (optional)</label>
         <input type="file" id="base-vrm-input" accept=".vrm">
       </div>
+      <p id="gvrm-format-field" hidden>
+        <label for="gvrm-format">GVRM output</label>
+        <select id="gvrm-format">
+          <option value="compact">Compact (ZIP compression, remove hidden points)</option>
+          <option value="standard">Standard (uncompressed ZIP, keep all points)</option>
+        </select>
+      </p>
       <button id="select-button" class="select-btn" disabled>Open</button>
     </div>
   </div>

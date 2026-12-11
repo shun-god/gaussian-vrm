@@ -56,6 +56,13 @@
     <p>同梱の素体：桜田 史利矢（腕の比率を調整・<a href="https://vroid.pixiv.help/hc/en-us/articles/360014788554-Sakurada-Fumiriya" target="_blank" rel="noopener">CC0</a>）</p>
     <label for="base-vrm">別の素体 VRM を使う（任意）</label>
     <input type="file" id="base-vrm" accept=".vrm" disabled>
+    <p>
+      <label for="gvrm-format">出力形式</label>
+      <select id="gvrm-format" disabled>
+        <option value="compact">軽量版（ZIP 圧縮・非表示点を削除）</option>
+        <option value="standard">通常版（ZIP 無圧縮・全点を保存）</option>
+      </select>
+    </p>
     <p id="filename">PLY ファイル未選択</p>
     <div class="actions">
       <button id="choose" disabled>PLY を選ぶ</button>
@@ -99,7 +106,10 @@
     const retry = byId('retry');
     const download = byId('download');
     const mode = byId('mode');
-    mode.value = new URLSearchParams(location.search).has('gpu') ? 'gpu' : 'cpu';
+    const outputFormat = byId('gvrm-format');
+    const params = new URLSearchParams(location.search);
+    mode.value = params.has('gpu') ? 'gpu' : 'cpu';
+    outputFormat.value = params.get('gvrm-format') === 'standard' ? 'standard' : 'compact';
     const actions = {
       1: '頭から足先まで写っていて、背景と体が分かれている PLY を選んでね。',
       2: '顔が確認できる全身の PLY を選んでね。',
@@ -181,6 +191,7 @@
         choose.disabled = Boolean(job) || lost;
         baseVrmInput.disabled = choose.disabled;
         mode.disabled = choose.disabled;
+        outputFormat.disabled = choose.disabled;
         generate.disabled = retry.disabled = !file || Boolean(job) || lost;
       }
 
@@ -239,6 +250,7 @@
 
       async function create(useGPU) {
         if (job || !file || lost) return;
+        const compactGvrm = outputFormat.value === 'compact';
         const current = job = {};
         syncButtons();
         clearDownload();
@@ -249,6 +261,7 @@
         const poseModelType = new URLSearchParams(location.search).get('pose') === 'lite' ? 'lite' : 'full';
         status.textContent = `${mode} で生成中。ページを開いたまま待ってね。`;
         log(`${mode} · ${file.name}`);
+        log(`出力形式 · ${compactGvrm ? '軽量版' : '通常版'}`);
         log(`姿勢推定モデル · BlazePose ${poseModelType}`);
         if (appleMobile) log(`TF.js テクスチャ解放しきい値 · ${poseTextureThresholdMiB} MiB`);
         saveRecord();
@@ -260,7 +273,7 @@
           package: ['GVRM ファイルを組み立て', 'JavaScript · JSZip'],
           packageInputs: ['保存用の VRM・PLY を読み込み中', 'GVRM'],
           packageJson: ['割り当てデータを JSON に変換中', 'GVRM'],
-          packageZip: ['ZIP データを書き出し中', 'GVRM'],
+          packageZip: [compactGvrm ? 'GVRM のデータを ZIP 圧縮中' : 'GVRM のデータを ZIP に格納中', 'GVRM'],
           packageBlob: ['保存用ファイルを作成中', 'GVRM'],
           packageURL: ['保存用ファイル作成済み・URL を作成中', 'GVRM'],
           packageCleanup: ['保存用 URL 作成済み・描画リソースを解放中', 'GVRM'],
@@ -292,7 +305,7 @@
         camera.lookAt(0, 0, 0);
         const originalSize = renderer.getSize(new THREE.Vector2());
         const originalAspect = camera.aspect;
-        const fileName = file.name.replace(/\.ply$/i, '.gvrm');
+        const fileName = file.name.replace(/\.ply$/i, compactGvrm ? '.gvrm' : '-standard.gvrm');
         let inputURL;
         let vrmURL;
         let gvrm;
@@ -311,7 +324,7 @@
           log(`骨補正設定 · ${poseConfigURL}`);
           const result = await preprocess(vrmURL, inputURL, scene, camera, renderer,
             null, useGPU, false, false, fileName, false, null,
-            { exportOnly: true, fitArms: true, poseModelType, poseConfigURL, poseInputHeight: appleMobile ? 360 : 720, onPoseDiagnostic(message) {
+            { exportOnly: true, fitArms: true, compactGvrm, poseModelType, poseConfigURL, poseInputHeight: appleMobile ? 360 : 720, onPoseDiagnostic(message) {
               if (appleMobile && message.includes('estimatePoses') && tf.getBackend() === 'webgl') {
                 const { numBytesInGPUAllocated, numBytesInGPUFree } = tf.memory();
                 if (Number.isFinite(numBytesInGPUAllocated) && Number.isFinite(numBytesInGPUFree)) {
